@@ -3,21 +3,22 @@ import { useNavigate } from "react-router-dom";
 import { Check, Merge, Pencil, Search, Users, Video } from "lucide-react";
 import AppearanceTrend from "../components/AppearanceTrend";
 import {
+  getSettings,
   getPersonChart,
   getPersons,
   getSystemStatus,
   mergePersons,
   updatePerson,
 } from "../lib/api";
+import { normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
 
-const categoryOptions = [
-  { value: "child", label: "孩子" },
-  { value: "family", label: "家人" },
-  { value: "stranger", label: "陌生人" },
-  { value: "unknown", label: "未分类" },
-];
-
-function PersonChart({ personId }: { personId: number }) {
+function PersonChart({
+  personId,
+  onSelectDate,
+}: {
+  personId: number;
+  onSelectDate?: (date: string) => void;
+}) {
   const [data, setData] = useState<any[]>([]);
   useEffect(() => {
     getPersonChart(personId)
@@ -29,6 +30,7 @@ function PersonChart({ personId }: { personId: number }) {
       data={data}
       color="var(--accent-blue)"
       emptyText="近 7 天无出现记录"
+      onSelectDate={onSelectDate}
     />
   );
 }
@@ -37,6 +39,7 @@ export default function PersonsPage() {
   const navigate = useNavigate();
   const [persons, setPersons] = useState<any[]>([]);
   const [status, setStatus] = useState<any>(null);
+  const [categories, setCategories] = useState<IdentityCategory[]>([]);
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [savingId, setSavingId] = useState<number | null>(null);
@@ -46,12 +49,14 @@ export default function PersonsPage() {
   }, []);
 
   async function load() {
-    const [peopleData, systemStatus] = await Promise.all([
+    const [peopleData, systemStatus, settings] = await Promise.all([
       getPersons().catch(() => []),
       getSystemStatus().catch(() => null),
+      getSettings().catch(() => ({})),
     ]);
     setPersons(Array.isArray(peopleData) ? peopleData : []);
     setStatus(systemStatus);
+    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
   }
 
   async function savePerson(
@@ -83,6 +88,12 @@ export default function PersonsPage() {
 
   function openSearch(personId: number) {
     navigate(`/search?mode=face&person_id=${personId}`);
+  }
+
+  function openSearchByDate(personId: number, date: string) {
+    navigate(
+      `/search?mode=face&person_id=${personId}&date_from=${date}&date_to=${date}`,
+    );
   }
 
   const filtered = persons.filter((person) =>
@@ -266,15 +277,24 @@ export default function PersonsPage() {
                   }
                   style={inputStyle}
                 >
-                  {categoryOptions.map((option) => (
+                  {categories.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
                   ))}
                 </select>
+                <button
+                  onClick={() => navigate("/settings#identity-categories")}
+                  style={actionBtn}
+                >
+                  管理分类
+                </button>
               </div>
 
-              <PersonChart personId={person.id} />
+              <PersonChart
+                personId={person.id}
+                onSelectDate={(date) => openSearchByDate(person.id, date)}
+              />
             </div>
           ))
         ) : (

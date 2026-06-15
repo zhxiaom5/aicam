@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import AppearanceTrend from "./AppearanceTrend";
 
@@ -33,5 +33,41 @@ describe("AppearanceTrend", () => {
     );
 
     expect(screen.getByText("近 7 天无出现记录")).toBeTruthy();
+  });
+
+  it("calls onSelectDate when clicking a day with appearances", () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const onSelectDate = vi.fn();
+
+    render(
+      <AppearanceTrend
+        data={[{ date: today, appearances: 3 }]}
+        color="var(--accent-blue)"
+        emptyText="近 7 天无出现记录"
+        onSelectDate={onSelectDate}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText(`${today} 3次出现`));
+
+    expect(onSelectDate).toHaveBeenCalledWith(today);
+  });
+
+  it("calls onSelectDate when clicking a date label with appearances", () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const onSelectDate = vi.fn();
+
+    render(
+      <AppearanceTrend
+        data={[{ date: today, appearances: 3 }]}
+        color="var(--accent-blue)"
+        emptyText="近 7 天无出现记录"
+        onSelectDate={onSelectDate}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText(`${today} 标签`));
+
+    expect(onSelectDate).toHaveBeenCalledWith(today);
   });
 });

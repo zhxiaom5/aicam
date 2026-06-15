@@ -73,6 +73,29 @@ function parseSummaryContent(content: unknown) {
             : [],
         }))
       : [],
+    bodies: Array.isArray(value.bodies)
+      ? value.bodies.map((body) => ({
+          label: String(body.label || "未命名人形"),
+          category: String(body.category || "unknown"),
+          appearances: Number(body.appearances || 0),
+          timeRanges: Array.isArray(body.time_ranges)
+            ? body.time_ranges.map((item: unknown) => String(item))
+            : Array.isArray(body.timeRanges)
+              ? body.timeRanges.map((item: unknown) => String(item))
+              : [],
+        }))
+      : [],
+    dangerEvents: Array.isArray(value.danger_events)
+      ? value.danger_events.map((event) => ({
+          eventType: String(event.event_type || event.eventType || ""),
+          count: Number(event.count || 0),
+          timeRanges: Array.isArray(event.time_ranges)
+            ? event.time_ranges.map((item: unknown) => String(item))
+            : Array.isArray(event.timeRanges)
+              ? event.timeRanges.map((item: unknown) => String(item))
+              : [],
+        }))
+      : [],
     faceAppearanceCount: Number(value.face_appearance_count || value.faceAppearanceCount || 0),
     bodyAppearanceCount: Number(value.body_appearance_count || value.bodyAppearanceCount || 0),
     eventCount: Number(value.event_count || value.eventCount || 0),
@@ -121,13 +144,14 @@ export async function getPersons(category?: string) {
   }));
 }
 
-export async function getEvents() {
-  const data = await request<any[]>("/search/events");
+export async function getEvents(params: Record<string, string> = {}) {
+  const query = new URLSearchParams(params).toString();
+  const data = await request<any[]>(`/search/events${query ? `?${query}` : ""}`);
   if (!Array.isArray(data)) return [];
   return data.map((event) => ({
     ...event,
     personLabels: Array.isArray(event.personLabels) ? event.personLabels : [],
-    snapshotUrl: event.snapshotUrl || "",
+    snapshotUrl: event.snapshotUrl ? toThumbnailUrl(event.snapshotUrl) : "",
     reviewed: Boolean(event.reviewed),
   }));
 }

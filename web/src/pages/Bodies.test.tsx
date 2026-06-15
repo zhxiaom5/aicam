@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import BodiesPage from "./Bodies";
@@ -9,6 +10,15 @@ vi.mock("../lib/api", () => ({
   getBodies: vi.fn().mockResolvedValue([]),
   getBodyChart: vi.fn().mockResolvedValue([]),
   getPersons: vi.fn().mockResolvedValue([]),
+  getSettings: vi.fn().mockResolvedValue({
+    identityCategories: [
+      { value: "child", label: "孩子", builtin: true },
+      { value: "family", label: "家人", builtin: true },
+      { value: "stranger", label: "陌生人", builtin: true },
+      { value: "unknown", label: "未分类", builtin: true },
+      { value: "visitor", label: "访客", builtin: false },
+    ],
+  }),
   linkBodyToFace: vi.fn(),
   mergeBodies: vi.fn(),
   toThumbnailUrl: vi.fn((path: string) => `/api/thumbnails?path=${path}`),
@@ -22,7 +32,11 @@ describe("BodiesPage", () => {
   });
 
   it("shows real empty state without mock identity cards", async () => {
-    render(<BodiesPage />);
+    render(
+      <MemoryRouter>
+        <BodiesPage />
+      </MemoryRouter>,
+    );
 
     await waitFor(() => {
       expect(screen.getByText("暂无人形候选身份")).toBeTruthy();
@@ -45,10 +59,109 @@ describe("BodiesPage", () => {
       },
     ] as any);
 
-    render(<BodiesPage />);
+    render(
+      <MemoryRouter>
+        <BodiesPage />
+      </MemoryRouter>,
+    );
 
     await waitFor(() => {
       expect(screen.getByAltText("Body-1")).toBeTruthy();
+    });
+  });
+
+  it("uses category options from settings", async () => {
+    const { getBodies } = await import("../lib/api");
+    vi.mocked(getBodies).mockResolvedValueOnce([
+      {
+        id: 2,
+        label: "Body-2",
+        category: "visitor",
+        thumbnailPath: "",
+        appearanceCount: 1,
+        linkedFacePersonId: null,
+        linkedFaceLabel: "",
+      },
+    ] as any);
+
+    render(
+      <MemoryRouter>
+        <BodiesPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("访客")).toBeTruthy();
+    });
+  });
+
+  it("navigates to filtered search when clicking a trend bar date", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const { getBodies, getBodyChart } = await import("../lib/api");
+    vi.mocked(getBodies).mockResolvedValueOnce([
+      {
+        id: 3,
+        label: "Body-3",
+        category: "unknown",
+        thumbnailPath: "",
+        appearanceCount: 1,
+        linkedFacePersonId: null,
+        linkedFaceLabel: "",
+      },
+    ] as any);
+    vi.mocked(getBodyChart).mockResolvedValueOnce([
+      { date: today, appearances: 4 },
+    ] as any);
+
+    render(
+      <MemoryRouter initialEntries={["/bodies"]}>
+        <Routes>
+          <Route path="/bodies" element={<BodiesPage />} />
+          <Route path="/search" element={<div>录像检索页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(`${today} 4次出现`)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByLabelText(`${today} 4次出现`));
+
+    await waitFor(() => {
+      expect(screen.getByText("录像检索页")).toBeTruthy();
+    });
+  });
+
+  it("navigates to settings category section when clicking 管理分类", async () => {
+    const { getBodies } = await import("../lib/api");
+    vi.mocked(getBodies).mockResolvedValueOnce([
+      {
+        id: 4,
+        label: "Body-4",
+        category: "unknown",
+        thumbnailPath: "",
+        appearanceCount: 1,
+        linkedFacePersonId: null,
+        linkedFaceLabel: "",
+      },
+    ] as any);
+
+    render(
+      <MemoryRouter initialEntries={["/bodies"]}>
+        <Routes>
+          <Route path="/bodies" element={<BodiesPage />} />
+          <Route path="/settings" element={<div>系统设置页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("管理分类")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("管理分类"));
+
+    await waitFor(() => {
+      expect(screen.getByText("系统设置页")).toBeTruthy();
     });
   });
 });

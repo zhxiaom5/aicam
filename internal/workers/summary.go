@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -92,6 +93,8 @@ type summaryContent struct {
 	Status              string         `json:"status"`
 	StatusMessage       string         `json:"status_message"`
 	Persons             []personEntry  `json:"persons"`
+	Bodies              []personEntry  `json:"bodies"`
+	DangerEvents        []eventEntry   `json:"danger_events"`
 	FaceAppearanceCount int            `json:"face_appearance_count"`
 	BodyAppearanceCount int            `json:"body_appearance_count"`
 	EventCount          int            `json:"event_count"`
@@ -100,10 +103,18 @@ type summaryContent struct {
 	ActivityPercent     float64        `json:"activity_percent"`
 }
 
+const activitySegmentGap = 10 * time.Second
+
 type personEntry struct {
 	Label       string   `json:"label"`
 	Category    string   `json:"category"`
 	Appearances int      `json:"appearances"`
+	TimeRanges  []string `json:"time_ranges"`
+}
+
+type eventEntry struct {
+	EventType  string   `json:"event_type"`
+	Count      int      `json:"count"`
 	TimeRanges []string `json:"time_ranges"`
 }
 
@@ -117,7 +128,7 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 		videoCount = 0
 	}
 
-	// Count detections
+	// Count detections for occupancy percentage.
 	var detCount int
 	err := conn.QueryRow(
 		"SELECT COUNT(*) FROM detections WHERE camera_id = ? AND date(timestamp) = ?",
@@ -125,6 +136,8 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 	if err != nil {
 		detCount = 0
 	}
+
+	activityCount := countActivitySegments(conn, cam.ID, date)
 
 	// Count events
 	var evtCount int
@@ -158,6 +171,28 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 		}
 	}
 
+	bodyRows, err := conn.Query(
+		`SELECT b.label, b.category, COUNT(*) as cnt,
+		        GROUP_CONCAT(COALESCE(substr(ia.start_time, 12, 8), '') || '~' || COALESCE(substr(ia.end_time, 12, 8), ''), '|')
+		 FROM identity_appearances ia
+		 JOIN body_identities b ON ia.body_identity_id = b.id
+		 WHERE ia.identity_type = 'body' AND ia.camera_id = ? AND date(ia.start_time) = ?
+		 GROUP BY ia.body_identity_id, b.label, b.category
+		 ORDER BY cnt DESC, b.id ASC`, cam.ID, date)
+	var bodies []personEntry
+	if err == nil {
+		defer bodyRows.Close()
+		for bodyRows.Next() {
+			var body personEntry
+			var timeRanges string
+			if err := bodyRows.Scan(&body.Label, &body.Category, &body.Appearances, &timeRanges); err != nil {
+				continue
+			}
+			body.TimeRanges = splitTimeRanges(timeRanges)
+			bodies = append(bodies, body)
+		}
+	}
+
 	var faceAppearanceCount int
 	if err := conn.QueryRow(
 		"SELECT COUNT(*) FROM identity_appearances WHERE identity_type = 'face' AND camera_id = ? AND date(start_time) = ?",
@@ -173,19 +208,25 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 	}
 
 	eventTypeCounts := map[string]int{}
+	var dangerEvents []eventEntry
 	eventRows, err := conn.Query(
-		`SELECT event_type, COUNT(*) FROM events
+		`SELECT event_type, COUNT(*),
+		        GROUP_CONCAT(COALESCE(substr(start_time, 12, 8), '') || '~' || COALESCE(substr(end_time, 12, 8), ''), '|')
+		 FROM events
 		 WHERE camera_id = ? AND date(start_time) = ?
-		 GROUP BY event_type`, cam.ID, date)
+		 GROUP BY event_type
+		 ORDER BY COUNT(*) DESC, event_type ASC`, cam.ID, date)
 	if err == nil {
 		defer eventRows.Close()
 		for eventRows.Next() {
-			var eventType string
-			var count int
-			if err := eventRows.Scan(&eventType, &count); err != nil {
+			var entry eventEntry
+			var timeRanges string
+			if err := eventRows.Scan(&entry.EventType, &entry.Count, &timeRanges); err != nil {
 				continue
 			}
-			eventTypeCounts[eventType] = count
+			entry.TimeRanges = splitTimeRanges(timeRanges)
+			eventTypeCounts[entry.EventType] = entry.Count
+			dangerEvents = append(dangerEvents, entry)
 		}
 	}
 
@@ -198,11 +239,13 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 		Status:              "ready",
 		StatusMessage:       "已生成真实摘要",
 		Persons:             persons,
+		Bodies:              bodies,
+		DangerEvents:        dangerEvents,
 		FaceAppearanceCount: faceAppearanceCount,
 		BodyAppearanceCount: bodyAppearanceCount,
 		EventCount:          evtCount,
 		EventTypeCounts:     eventTypeCounts,
-		ActivityCount:       detCount,
+		ActivityCount:       activityCount,
 	}
 	if detCount == 0 && evtCount == 0 && faceAppearanceCount == 0 && bodyAppearanceCount == 0 {
 		content.Status = "empty"
@@ -224,9 +267,9 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 
 	camID := cam.ID
 	return &db.DailySummary{
-		Date:        date,
-		CameraID:    &camID,
-		Content:     string(contentJSON),
+		Date:     date,
+		CameraID: &camID,
+		Content:  string(contentJSON),
 	}, nil
 }
 
@@ -247,4 +290,51 @@ func splitTimeRanges(raw string) []string {
 		return nil
 	}
 	return result
+}
+
+func countActivitySegments(conn *sql.DB, cameraID int, date string) int {
+	rows, err := conn.Query(
+		`SELECT DISTINCT timestamp
+		 FROM detections
+		 WHERE camera_id = ? AND date(timestamp) = ?
+		 ORDER BY timestamp ASC`,
+		cameraID, date,
+	)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+
+	count := 0
+	var lastSeen time.Time
+	for rows.Next() {
+		var rawTimestamp string
+		if err := rows.Scan(&rawTimestamp); err != nil {
+			continue
+		}
+		current, ok := parseDetectionTimestamp(rawTimestamp)
+		if !ok {
+			continue
+		}
+		if count == 0 || current.Sub(lastSeen) > activitySegmentGap {
+			count++
+		}
+		lastSeen = current
+	}
+	return count
+}
+
+func parseDetectionTimestamp(raw string) (time.Time, bool) {
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+	}
+	for _, layout := range layouts {
+		parsed, err := time.Parse(layout, raw)
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
 }

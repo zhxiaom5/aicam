@@ -8,6 +8,15 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import PersonsPage from './Persons'
 
 vi.mock('../lib/api', () => ({
+  getSettings: vi.fn().mockResolvedValue({
+    identityCategories: [
+      { value: 'child', label: '孩子', builtin: true },
+      { value: 'family', label: '家人', builtin: true },
+      { value: 'stranger', label: '陌生人', builtin: true },
+      { value: 'unknown', label: '未分类', builtin: true },
+      { value: 'visitor', label: '访客', builtin: false },
+    ],
+  }),
   getPersonChart: vi.fn().mockResolvedValue([]),
   getPersons: vi.fn().mockResolvedValue([]),
   getSystemStatus: vi.fn().mockResolvedValue({
@@ -90,6 +99,92 @@ describe('PersonsPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText('录像检索页')).toBeTruthy()
+    })
+  })
+
+  it('uses category options from settings', async () => {
+    const { getPersons } = await import('../lib/api')
+    vi.mocked(getPersons).mockResolvedValueOnce([
+      {
+        id: 8,
+        label: '访客A',
+        category: 'visitor',
+        faceCount: 1,
+      },
+    ] as any)
+
+    render(
+      <MemoryRouter>
+        <PersonsPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('访客')).toBeTruthy()
+    })
+  })
+
+  it('navigates to filtered search when clicking a trend bar date', async () => {
+    const today = new Date().toISOString().slice(0, 10)
+    const { getPersons, getPersonChart } = await import('../lib/api')
+    vi.mocked(getPersons).mockResolvedValueOnce([
+      {
+        id: 9,
+        label: '阿姨',
+        category: 'family',
+        faceCount: 1,
+      },
+    ] as any)
+    vi.mocked(getPersonChart).mockResolvedValueOnce([
+      { date: today, appearances: 2 },
+    ] as any)
+
+    render(
+      <MemoryRouter initialEntries={['/persons']}>
+        <Routes>
+          <Route path="/persons" element={<PersonsPage />} />
+          <Route path="/search" element={<div>录像检索页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(`${today} 2次出现`)).toBeTruthy()
+    })
+    fireEvent.click(screen.getByLabelText(`${today} 2次出现`))
+
+    await waitFor(() => {
+      expect(screen.getByText('录像检索页')).toBeTruthy()
+    })
+  })
+
+  it('navigates to settings category section when clicking 管理分类', async () => {
+    const { getPersons } = await import('../lib/api')
+    vi.mocked(getPersons).mockResolvedValueOnce([
+      {
+        id: 10,
+        label: '阿姨',
+        category: 'family',
+        faceCount: 1,
+      },
+    ] as any)
+
+    render(
+      <MemoryRouter initialEntries={['/persons']}>
+        <Routes>
+          <Route path="/persons" element={<PersonsPage />} />
+          <Route path="/settings" element={<div>系统设置页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('管理分类')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByText('管理分类'))
+
+    await waitFor(() => {
+      expect(screen.getByText('系统设置页')).toBeTruthy()
     })
   })
 })

@@ -21,6 +21,7 @@ const navItems = [
   { path: "/summary", label: "每日摘要", icon: CalendarDays },
   { path: "/persons", label: "人脸管理", icon: Users },
   { path: "/bodies", label: "人形管理", icon: PersonStanding },
+  { path: "/events", label: "危险事件", icon: AlertTriangle },
   { path: "/tasks", label: "任务管理", icon: ListTodo },
   { path: "/settings", label: "系统设置", icon: Settings },
 ];

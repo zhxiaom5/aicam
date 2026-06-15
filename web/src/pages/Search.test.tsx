@@ -19,9 +19,18 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../lib/api", () => ({
   getBodies: vi.fn().mockResolvedValue([{ id: 1, label: "Body-1" }]),
+  getSettings: vi.fn().mockResolvedValue({
+    identityCategories: [
+      { value: "child", label: "孩子", builtin: true },
+      { value: "family", label: "家人", builtin: true },
+      { value: "stranger", label: "陌生人", builtin: true },
+      { value: "unknown", label: "未分类", builtin: true },
+      { value: "visitor", label: "访客", builtin: false },
+    ],
+  }),
   getPersons: vi
     .fn()
-    .mockResolvedValue([{ id: 1, label: "张三", category: "family" }]),
+    .mockResolvedValue([{ id: 1, label: "张三", category: "visitor" }]),
   getCameras: vi
     .fn()
     .mockResolvedValue([{ id: 1, name: "山东老家天井2", enabled: true }]),
@@ -139,6 +148,18 @@ describe("SearchPage", () => {
 
     await waitFor(() => {
       expect(apiMocks.getSearchFaces).toHaveBeenCalledWith({ person_id: "1" });
+    });
+  });
+
+  it("renders person category labels from settings", async () => {
+    render(
+      <MemoryRouter>
+        <SearchPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("张三 (访客)")).toBeTruthy();
     });
   });
 });

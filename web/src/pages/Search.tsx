@@ -15,11 +15,13 @@ import {
   getBodies,
   getPersons,
   getCameras,
+  getSettings,
   getSearchBodies,
   getSearchFaces,
   toThumbnailUrl,
 } from "../lib/api";
 import VideoPlayer from "../components/VideoPlayer";
+import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
 
 function formatDuration(seconds?: number) {
   const total = Math.max(0, Math.round(seconds || 0));
@@ -58,20 +60,20 @@ export default function SearchPage() {
   const [persons, setPersons] = useState<any[]>([]);
   const [bodies, setBodies] = useState<any[]>([]);
   const [cameras, setCameras] = useState<any[]>([]);
+  const [categories, setCategories] = useState<IdentityCategory[]>([]);
   const [results, setResults] = useState<any[]>([]);
   const pageSize = 24;
   const totalPages = Math.max(1, Math.ceil(results.length / pageSize));
   const pageResults = results.slice((page - 1) * pageSize, page * pageSize);
 
   useEffect(() => {
-    getPersons()
-      .then(setPersons)
-      .catch(() => {});
-    getBodies()
-      .then(setBodies)
-      .catch(() => {});
-    getCameras()
-      .then(setCameras)
+    getPersons().then(setPersons).catch(() => {});
+    getBodies().then(setBodies).catch(() => {});
+    getCameras().then(setCameras).catch(() => {});
+    getSettings()
+      .then((settings) =>
+        setCategories(normalizeIdentityCategories((settings as any).identityCategories)),
+      )
       .catch(() => {});
   }, []);
 
@@ -265,13 +267,7 @@ export default function SearchPage() {
                   ? persons.map((p: any) => (
                       <option key={p.id} value={p.id}>
                         {p.label} (
-                        {p.category == "child"
-                          ? "孩子"
-                          : p.category == "family"
-                            ? "家人"
-                            : p.category == "stranger"
-                              ? "陌生人"
-                              : "未知"}
+                        {getIdentityCategoryLabel(String(p.category || "unknown"), categories)}
                         )
                       </option>
                     ))

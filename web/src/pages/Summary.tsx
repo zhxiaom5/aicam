@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CalendarDays, FileText, RefreshCw, Users, UserRound, Activity } from "lucide-react";
-import { getCameras, getSummaries } from "../lib/api";
+import { useNavigate } from "react-router-dom";
+import { getCameras, getSettings, getSummaries } from "../lib/api";
+import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
 
 type SummaryRecord = {
   id: number;
@@ -14,6 +16,17 @@ type SummaryRecord = {
       label: string;
       category: string;
       appearances: number;
+      timeRanges: string[];
+    }>;
+    bodies: Array<{
+      label: string;
+      category: string;
+      appearances: number;
+      timeRanges: string[];
+    }>;
+    dangerEvents: Array<{
+      eventType: string;
+      count: number;
       timeRanges: string[];
     }>;
     faceAppearanceCount: number;
@@ -38,42 +51,90 @@ function formatPercent(value: number) {
   return `${Number(value || 0).toFixed(1)}%`;
 }
 
-function formatCategory(category: string) {
-  switch (category) {
-    case "child":
-      return "孩子";
-    case "family":
-      return "家人";
-    case "stranger":
-      return "陌生人";
-    default:
-      return "未知";
+function renderIdentitySummaryCard(item: {
+  label: string;
+  category: string;
+  appearances: number;
+  timeRanges: string[];
+}, categories: IdentityCategory[]) {
+  return (
+    <div
+      key={`${item.label}-${item.timeRanges.join("|")}`}
+      style={{
+        borderRadius: 8,
+        border: "1px solid var(--border-color)",
+        background: "rgba(255,255,255,0.02)",
+        padding: 10,
+      }}
+    >
+      <div style={{ fontSize: 13, fontWeight: 600 }}>{item.label}</div>
+      <div
+        style={{
+          fontSize: 11,
+          color: "var(--text-muted)",
+          marginTop: 4,
+        }}
+      >
+        {getIdentityCategoryLabel(item.category, categories)} · 出现 {item.appearances} 次
+      </div>
+      <div
+        style={{
+          fontSize: 11,
+          color: "var(--text-secondary)",
+          marginTop: 8,
+          display: "flex",
+          flexDirection: "column",
+          gap: 4,
+        }}
+      >
+        {item.timeRanges.length > 0 ? (
+          item.timeRanges.slice(0, 4).map((range) => (
+            <span key={range}>{range}</span>
+          ))
+        ) : (
+          <span>暂无可用时间段</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function formatRatio(part: number, total: number) {
+  if (total <= 0) {
+    return "0%";
   }
+  return `${Math.round((part / total) * 100)}%`;
 }
 
 export default function SummaryPage() {
+  const navigate = useNavigate();
   const [selectedDate, setSelectedDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
   const [summaries, setSummaries] = useState<SummaryRecord[]>([]);
   const [cameras, setCameras] = useState<any[]>([]);
+  const [categories, setCategories] = useState<IdentityCategory[]>([]);
 
   async function load() {
-    const [nextSummaries, nextCameras] = await Promise.all([
+    const [nextSummaries, nextCameras, settings] = await Promise.all([
       getSummaries(selectedDate).catch(() => []),
       getCameras().catch(() => []),
+      getSettings().catch(() => ({})),
     ]);
     setSummaries(Array.isArray(nextSummaries) ? nextSummaries : []);
     setCameras(Array.isArray(nextCameras) ? nextCameras : []);
+    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
   }
 
   useEffect(() => {
     void Promise.all([
       getSummaries(selectedDate).catch(() => []),
       getCameras().catch(() => []),
-    ]).then(([nextSummaries, nextCameras]) => {
+      getSettings().catch(() => ({})),
+    ]).then(([nextSummaries, nextCameras, settings]) => {
       setSummaries(Array.isArray(nextSummaries) ? nextSummaries : []);
       setCameras(Array.isArray(nextCameras) ? nextCameras : []);
+      setCategories(normalizeIdentityCategories((settings as any).identityCategories));
     });
   }, [selectedDate]);
 
@@ -84,6 +145,29 @@ export default function SummaryPage() {
       ),
     [cameras],
   );
+
+  function openSearchFromSummary(
+    mode: "face" | "body",
+    summary: SummaryRecord,
+  ) {
+    const params = new URLSearchParams({ mode });
+    if (summary.cameraId != null) {
+      params.set("camera_id", String(summary.cameraId));
+    }
+    params.set("date_from", summary.date);
+    params.set("date_to", summary.date);
+    navigate(`/search?${params.toString()}`);
+  }
+
+  function openEventsFromSummary(summary: SummaryRecord) {
+    const params = new URLSearchParams();
+    if (summary.cameraId != null) {
+      params.set("camera_id", String(summary.cameraId));
+    }
+    params.set("date_from", summary.date);
+    params.set("date_to", summary.date);
+    navigate(`/events?${params.toString()}`);
+  }
 
   return (
     <div>
@@ -133,27 +217,52 @@ export default function SummaryPage() {
         {summaries.length > 0 ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {summaries.map((summary) => {
+              const people = Array.isArray(summary.content.persons)
+                ? summary.content.persons
+                : [];
+              const bodies = Array.isArray(summary.content.bodies)
+                ? summary.content.bodies
+                : [];
+              const dangerEvents = Array.isArray(summary.content.dangerEvents)
+                ? summary.content.dangerEvents
+                : [];
+              const eventDistribution = Object.entries(
+                summary.content.eventTypeCounts || {},
+              )
+                .sort(([, left], [, right]) => right - left)
+                .map(([eventType, count]) => ({
+                  eventType,
+                  label: EVENT_LABELS[eventType] || eventType,
+                  count,
+                  percent: formatRatio(count, summary.content.eventCount),
+                }));
               const stats = [
                 {
                   label: "人脸出现",
                   value: summary.content.faceAppearanceCount,
                   icon: Users,
                   color: "var(--accent-blue)",
+                  action: () => openSearchFromSummary("face", summary),
+                  testId: "summary-stat-face",
                 },
                 {
                   label: "人形出现",
                   value: summary.content.bodyAppearanceCount,
                   icon: UserRound,
                   color: "#34d399",
+                  action: () => openSearchFromSummary("body", summary),
+                  testId: "summary-stat-body",
                 },
                 {
                   label: "危险事件",
                   value: summary.content.eventCount,
                   icon: AlertTriangle,
                   color: "#f59e0b",
+                  action: () => openEventsFromSummary(summary),
+                  testId: "summary-stat-events",
                 },
                 {
-                  label: "活动帧数",
+                  label: "活动片段数",
                   value: summary.content.activityCount,
                   icon: Activity,
                   color: "#a78bfa",
@@ -215,8 +324,11 @@ export default function SummaryPage() {
                         (item.value / maxStat) * 84,
                       )}px`;
                       return (
-                        <div
+                        <button
                           key={item.label}
+                          type="button"
+                          data-testid={item.testId}
+                          onClick={item.action}
                           style={{
                             background: "var(--bg-tertiary)",
                             border: "1px solid var(--border-color)",
@@ -227,6 +339,9 @@ export default function SummaryPage() {
                             flexDirection: "column",
                             justifyContent: "flex-end",
                             gap: 8,
+                            textAlign: "left",
+                            cursor: item.action ? "pointer" : "default",
+                            width: "100%",
                           }}
                         >
                           <div
@@ -252,7 +367,7 @@ export default function SummaryPage() {
                           <div style={{ fontSize: 18, fontWeight: 600 }}>
                             {item.value}
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -275,42 +390,74 @@ export default function SummaryPage() {
                       >
                         <div>{summary.content.statusMessage}</div>
                         <div>活动占比：{formatPercent(summary.content.activityPercent)}</div>
-                        <div>生成人脸身份：{summary.content.persons.length} 个</div>
+                        <div>生成人脸身份：{people.length} 个</div>
                       </div>
                     </div>
 
                     <div style={contentBlockStyle}>
                       <div style={sectionTitle}>风险事件分布</div>
-                      {Object.keys(summary.content.eventTypeCounts).length > 0 ? (
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: "var(--text-muted)",
+                          marginBottom: 10,
+                        }}
+                      >
+                        按事件类型统计当日命中次数
+                      </div>
+                      {eventDistribution.length > 0 ? (
                         <div
                           style={{
                             display: "flex",
                             flexDirection: "column",
-                            gap: 6,
+                            gap: 10,
                             fontSize: 12,
                             color: "var(--text-secondary)",
                           }}
                         >
-                          {Object.entries(summary.content.eventTypeCounts).map(
-                            ([eventType, count]) => (
+                          {eventDistribution.map((item) => (
+                            <div key={item.eventType}>
                               <div
-                                key={eventType}
                                 style={{
                                   display: "flex",
                                   alignItems: "center",
                                   justifyContent: "space-between",
                                   gap: 12,
+                                  marginBottom: 6,
                                 }}
                               >
-                                <span>
-                                  {EVENT_LABELS[eventType] || eventType}
-                                </span>
-                                <span style={{ color: "var(--text-primary)" }}>
-                                  {count}
+                                <span>{item.label}</span>
+                                <span
+                                  style={{
+                                    color: "var(--text-primary)",
+                                    fontVariantNumeric: "tabular-nums",
+                                  }}
+                                >
+                                  {item.count} · {item.percent}
                                 </span>
                               </div>
-                            ),
-                          )}
+                              <div
+                                style={{
+                                  width: "100%",
+                                  height: 8,
+                                  borderRadius: 999,
+                                  background: "rgba(255,255,255,0.06)",
+                                  overflow: "hidden",
+                                }}
+                              >
+                                <div
+                                  data-testid={`summary-event-bar-${item.eventType}`}
+                                  style={{
+                                    width: item.percent,
+                                    height: "100%",
+                                    borderRadius: 999,
+                                    background:
+                                      "linear-gradient(90deg, #f59e0b, #fbbf24)",
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       ) : (
                         <div style={emptyTextStyle}>当日没有风险事件命中</div>
@@ -318,9 +465,28 @@ export default function SummaryPage() {
                     </div>
                   </div>
 
+                    <div style={{ ...contentBlockStyle, marginTop: 14 }}>
+                      <div style={sectionTitle}>人脸身份摘要</div>
+                      {people.length > 0 ? (
+                        <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                          gap: 10,
+                        }}
+                      >
+                        {people.map((person) =>
+                          renderIdentitySummaryCard(person, categories),
+                        )}
+                      </div>
+                    ) : (
+                      <div style={emptyTextStyle}>当日没有生成人脸身份摘要</div>
+                    )}
+                  </div>
+
                   <div style={{ ...contentBlockStyle, marginTop: 14 }}>
-                    <div style={sectionTitle}>人脸身份摘要</div>
-                    {summary.content.persons.length > 0 ? (
+                    <div style={sectionTitle}>人形身份摘要</div>
+                    {bodies.length > 0 ? (
                       <div
                         style={{
                           display: "grid",
@@ -328,9 +494,28 @@ export default function SummaryPage() {
                           gap: 10,
                         }}
                       >
-                        {summary.content.persons.map((person) => (
+                        {bodies.map((body) =>
+                          renderIdentitySummaryCard(body, categories),
+                        )}
+                      </div>
+                    ) : (
+                      <div style={emptyTextStyle}>当日没有生成人形身份摘要</div>
+                    )}
+                  </div>
+
+                  <div style={{ ...contentBlockStyle, marginTop: 14 }}>
+                    <div style={sectionTitle}>危险事件摘要</div>
+                    {dangerEvents.length > 0 ? (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                          gap: 10,
+                        }}
+                      >
+                        {dangerEvents.map((event) => (
                           <div
-                            key={`${summary.id}-${person.label}`}
+                            key={`${event.eventType}-${event.timeRanges.join("|")}`}
                             style={{
                               borderRadius: 8,
                               border: "1px solid var(--border-color)",
@@ -339,7 +524,7 @@ export default function SummaryPage() {
                             }}
                           >
                             <div style={{ fontSize: 13, fontWeight: 600 }}>
-                              {person.label}
+                              {EVENT_LABELS[event.eventType] || event.eventType}
                             </div>
                             <div
                               style={{
@@ -348,8 +533,7 @@ export default function SummaryPage() {
                                 marginTop: 4,
                               }}
                             >
-                              {formatCategory(person.category)} · 出现{" "}
-                              {person.appearances} 次
+                              出现 {event.count} 次
                             </div>
                             <div
                               style={{
@@ -361,8 +545,8 @@ export default function SummaryPage() {
                                 gap: 4,
                               }}
                             >
-                              {person.timeRanges.length > 0 ? (
-                                person.timeRanges.slice(0, 4).map((range) => (
+                              {event.timeRanges.length > 0 ? (
+                                event.timeRanges.slice(0, 4).map((range) => (
                                   <span key={range}>{range}</span>
                                 ))
                               ) : (
@@ -373,7 +557,7 @@ export default function SummaryPage() {
                         ))}
                       </div>
                     ) : (
-                      <div style={emptyTextStyle}>当日没有生成人脸身份摘要</div>
+                      <div style={emptyTextStyle}>当日没有危险事件摘要</div>
                     )}
                   </div>
                 </div>

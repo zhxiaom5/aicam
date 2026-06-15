@@ -1,3 +1,9 @@
+export interface IdentityCategory {
+  value: string;
+  label: string;
+  builtin: boolean;
+}
+
 export interface Camera {
   id: number;
   name: string;
@@ -14,7 +20,7 @@ export interface DangerZone {
 export interface Person {
   id: number;
   label: string;
-  category: "child" | "family" | "stranger" | "unknown";
+  category: string;
   thumbnailUrl: string;
   faceCount: number;
   firstSeen: string;
@@ -25,7 +31,7 @@ export interface Person {
 export interface BodyIdentity {
   id: number;
   label: string;
-  category: "child" | "family" | "stranger" | "unknown";
+  category: string;
   thumbnailPath: string;
   appearanceCount: number;
   linkedFacePersonId?: number | null;
@@ -72,6 +78,7 @@ export interface VideoFile {
 
 export interface EventItem {
   id: number;
+  cameraId?: number;
   cameraName: string;
   eventType: EventType;
   severity: "low" | "medium" | "high";
@@ -81,6 +88,11 @@ export interface EventItem {
   confidence: number;
   snapshotUrl: string;
   reviewed: boolean;
+  videoFileId?: number;
+  fileName?: string;
+  frameOffsetSec?: number;
+  startOffsetSec?: number;
+  endOffsetSec?: number;
 }
 
 export type EventType =

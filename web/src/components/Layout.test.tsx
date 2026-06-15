@@ -18,12 +18,13 @@ describe("Layout nav", () => {
     cleanup();
   });
 
-  it("shows separate face/body management entries", async () => {
+  it("shows separate face/body management entries and danger events nav", async () => {
     render(
       <MemoryRouter initialEntries={["/persons"]}>
         <Routes>
           <Route element={<Layout />}>
             <Route path="/persons" element={<div>page</div>} />
+            <Route path="/events" element={<div>events</div>} />
           </Route>
         </Routes>
       </MemoryRouter>,
@@ -33,5 +34,6 @@ describe("Layout nav", () => {
       expect(screen.getAllByText("人脸管理").length).toBeGreaterThan(0);
     });
     expect(screen.getByText("人形管理")).toBeTruthy();
+    expect(screen.getByText("危险事件")).toBeTruthy();
   });
 });

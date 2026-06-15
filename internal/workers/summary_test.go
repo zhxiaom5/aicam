@@ -23,8 +23,12 @@ func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {
 		INSERT INTO video_files (id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
 		VALUES (18, ?, '/tmp/demo.mp4', 'demo.mp4', '2026-06-14T19:33:34Z', 127, 1024, 'done');
 		INSERT INTO persons (id, label, category, face_count) VALUES (7, '正正', 'unknown', 0);
+		INSERT INTO body_identities (id, label, category, appearance_count, link_status) VALUES (11, 'body-11', 'unknown', 0, 'unlinked');
 		INSERT INTO detections (video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence)
-		VALUES (18, ?, '2026-06-14T19:33:41Z', 7, 'face', '[0,0,10,10]', 0.9);
+		VALUES
+			(18, ?, '2026-06-14T19:33:41Z', 7, 'face', '[0,0,10,10]', 0.9),
+			(18, ?, '2026-06-14T19:33:47Z', 13, 'body', '[1,1,20,20]', 0.8),
+			(18, ?, '2026-06-14T19:34:05Z', 31, 'body', '[1,1,20,20]', 0.82);
 		INSERT INTO identity_appearances
 			(identity_type, person_id, body_identity_id, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, duration_sec, detection_count, best_detection_id, confidence, thumbnail_path)
 		VALUES
@@ -32,7 +36,7 @@ func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {
 			('body', NULL, 11, 18, ?, '2026-06-14T19:33:41Z', '2026-06-14T19:35:01Z', 7, 87, 80, 48, 0, 0.84, '');
 		INSERT INTO events (camera_id, event_type, severity, start_time, end_time, confidence)
 		VALUES (?, 'fall', 'medium', '2026-06-14T19:34:57Z', '2026-06-14T19:35:02Z', 0.65);
-	`, cam.ID, cam.ID, cam.ID, cam.ID, cam.ID); err != nil {
+	`, cam.ID, cam.ID, cam.ID, cam.ID, cam.ID, cam.ID, cam.ID); err != nil {
 		t.Fatalf("seed summary data: %v", err)
 	}
 
@@ -62,8 +66,23 @@ func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {
 	if len(content.Persons) != 1 || content.Persons[0].Appearances != 1 {
 		t.Fatalf("expected one person summarized from appearances, got %#v", content.Persons)
 	}
+	if len(content.Bodies) != 1 || content.Bodies[0].Label != "body-11" || content.Bodies[0].Appearances != 1 {
+		t.Fatalf("expected one body summarized from appearances, got %#v", content.Bodies)
+	}
+	if len(content.DangerEvents) != 1 || content.DangerEvents[0].EventType != "fall" || content.DangerEvents[0].Count != 1 {
+		t.Fatalf("expected one danger event summary, got %#v", content.DangerEvents)
+	}
 	if len(content.Persons[0].TimeRanges) != 1 || content.Persons[0].TimeRanges[0] != "19:33:41~19:34:54" {
 		t.Fatalf("unexpected time ranges: %#v", content.Persons[0].TimeRanges)
+	}
+	if len(content.Bodies[0].TimeRanges) != 1 || content.Bodies[0].TimeRanges[0] != "19:33:41~19:35:01" {
+		t.Fatalf("unexpected body time ranges: %#v", content.Bodies[0].TimeRanges)
+	}
+	if len(content.DangerEvents[0].TimeRanges) != 1 || content.DangerEvents[0].TimeRanges[0] != "19:34:57~19:35:02" {
+		t.Fatalf("unexpected danger event time ranges: %#v", content.DangerEvents[0].TimeRanges)
+	}
+	if content.ActivityCount != 2 {
+		t.Fatalf("expected 2 activity segments, got %d", content.ActivityCount)
 	}
 }
 

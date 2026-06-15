@@ -227,30 +227,212 @@ func (d *Database) GetEvents(eventType, severity string, cameraID int, dateFrom,
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	dateFrom, dateTo = normalizeDateRange(dateFrom, dateTo)
+	var reviewedValue interface{}
+	if reviewed != nil {
+		reviewedValue = *reviewed
+	}
+	type rawEventRow struct {
+		item         EventResult
+		personIDs    string
+		detectionIDs string
+		snapshotPath string
+	}
+	rawRows := make([]rawEventRow, 0)
 
-	var evts []EventResult
 	rows, err := d.conn.Query(`
-		SELECT e.id, c.name, e.event_type, e.severity, e.start_time,
-		       e.person_ids, e.confidence, e.snapshot_path, e.reviewed
+		SELECT e.id, e.camera_id, c.name, e.event_type, e.severity, COALESCE(e.start_time, ''), COALESCE(e.end_time, ''),
+		       COALESCE(e.person_ids, '[]'), COALESCE(e.detection_ids, '[]'), COALESCE(e.confidence, 0), COALESCE(e.snapshot_path, ''), COALESCE(e.reviewed, 0)
 		FROM events e
 		JOIN cameras c ON e.camera_id = c.id
+		WHERE (? = '' OR e.event_type = ?)
+		  AND (? = '' OR e.severity = ?)
+		  AND (? = 0 OR e.camera_id = ?)
+		  AND (? = '' OR e.start_time >= ?)
+		  AND (? = '' OR e.start_time <= ?)
+		  AND (? IS NULL OR e.reviewed = ?)
 		ORDER BY e.start_time DESC LIMIT 100
-	`)
+	`,
+		eventType, eventType,
+		severity, severity,
+		cameraID, cameraID,
+		dateFrom, dateFrom,
+		dateTo, dateTo,
+		reviewedValue, reviewedValue,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var e EventResult
-		var personIDs string
-		if err := rows.Scan(&e.ID, &e.CameraName, &e.EventType, &e.Severity,
-			&e.StartTime, &personIDs, &e.Confidence, &e.SnapshotURL, &e.Reviewed); err != nil {
+		var raw rawEventRow
+		if err := rows.Scan(&raw.item.ID, &raw.item.CameraID, &raw.item.CameraName, &raw.item.EventType, &raw.item.Severity,
+			&raw.item.StartTime, &raw.item.EndTime, &raw.personIDs, &raw.detectionIDs, &raw.item.Confidence, &raw.snapshotPath, &raw.item.Reviewed); err != nil {
 			return nil, err
 		}
-		evts = append(evts, e)
+		rawRows = append(rawRows, raw)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	evts := make([]EventResult, 0, len(rawRows))
+	for _, raw := range rawRows {
+		item := raw.item
+		item.PersonLabels = d.resolvePersonLabels(raw.personIDs)
+		item.SnapshotURL = raw.snapshotPath
+		item.VideoFileID, item.FileName, item.FrameOffsetSec, item.StartOffsetSec, item.EndOffsetSec = d.resolveEventVideoContext(item.CameraID, item.StartTime, item.EndTime)
+		if item.SnapshotURL == "" {
+			item.SnapshotURL = d.resolveEventSnapshotFallback(raw.detectionIDs, item.CameraID, item.StartTime, item.EndTime)
+		}
+		if item.EndTime == "" {
+			item.EndTime = item.StartTime
+		}
+		evts = append(evts, item)
 	}
 	return evts, nil
+}
+
+func (d *Database) resolvePersonLabels(personIDs string) []string {
+	ids := parseJSONIntArray(personIDs)
+	if len(ids) == 0 {
+		return []string{}
+	}
+	labels := make([]string, 0, len(ids))
+	for _, id := range ids {
+		var label string
+		if err := d.conn.QueryRow("SELECT COALESCE(label, '') FROM persons WHERE id = ?", id).Scan(&label); err == nil && label != "" {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+func (d *Database) resolveEventSnapshotFallback(detectionIDs string, cameraID int, startTime, endTime string) string {
+	ids := parseJSONIntArray(detectionIDs)
+	for _, id := range ids {
+		var thumb string
+		if err := d.conn.QueryRow("SELECT COALESCE(thumbnail_path, '') FROM detections WHERE id = ?", id).Scan(&thumb); err == nil && thumb != "" {
+			return thumb
+		}
+	}
+
+	windowEnd := endTime
+	if windowEnd == "" {
+		windowEnd = startTime
+	}
+	var thumb string
+	err := d.conn.QueryRow(`
+		SELECT COALESCE(thumbnail_path, '')
+		FROM detections
+		WHERE camera_id = ?
+		  AND timestamp >= ?
+		  AND timestamp <= ?
+		  AND COALESCE(thumbnail_path, '') <> ''
+		ORDER BY CASE detection_type WHEN 'face' THEN 0 WHEN 'person' THEN 1 ELSE 2 END, confidence DESC
+		LIMIT 1`,
+		cameraID, startTime, windowEnd).Scan(&thumb)
+	if err == nil && thumb != "" {
+		return thumb
+	}
+	return ""
+}
+
+func (d *Database) resolveEventVideoContext(cameraID int, startTime, endTime string) (int, string, float64, float64, float64) {
+	windowEnd := endTime
+	if windowEnd == "" {
+		windowEnd = startTime
+	}
+
+	var (
+		videoFileID    int
+		fileName       string
+		videoStartTime string
+	)
+	err := d.conn.QueryRow(`
+		SELECT id, COALESCE(file_name, ''), COALESCE(start_time, '')
+		FROM video_files
+		WHERE camera_id = ?
+		  AND unixepoch(COALESCE(start_time, '')) <= unixepoch(?)
+		  AND unixepoch(COALESCE(
+		        NULLIF(end_time, ''),
+		        datetime(start_time, '+' || CAST(COALESCE(duration_sec, 0) AS INTEGER) || ' seconds')
+		      )) >= unixepoch(?)
+		ORDER BY start_time DESC
+		LIMIT 1`,
+		cameraID, startTime, startTime).Scan(&videoFileID, &fileName, &videoStartTime)
+	if err != nil {
+		err = d.conn.QueryRow(`
+			SELECT id, COALESCE(file_name, ''), COALESCE(start_time, '')
+			FROM video_files
+			WHERE camera_id = ?
+			  AND unixepoch(COALESCE(start_time, '')) <= unixepoch(?)
+			ORDER BY start_time DESC
+			LIMIT 1`,
+			cameraID, startTime).Scan(&videoFileID, &fileName, &videoStartTime)
+		if err != nil {
+			return 0, "", 0, 0, 0
+		}
+	}
+	frameOffsetSec := diffSeconds(videoStartTime, startTime)
+	startOffsetSec := frameOffsetSec
+	endOffsetSec := diffSeconds(videoStartTime, windowEnd)
+	if endOffsetSec < startOffsetSec {
+		endOffsetSec = startOffsetSec
+	}
+	return videoFileID, fileName, frameOffsetSec, startOffsetSec, endOffsetSec
+}
+
+func diffSeconds(startTime, endTime string) float64 {
+	if startTime == "" || endTime == "" {
+		return 0
+	}
+	start, err := parseEventTime(startTime)
+	if err != nil {
+		return 0
+	}
+	end, err := parseEventTime(endTime)
+	if err != nil {
+		return 0
+	}
+	seconds := end.Sub(start).Seconds()
+	if seconds < 0 {
+		return 0
+	}
+	return seconds
+}
+
+func parseEventTime(value string) (time.Time, error) {
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if ts, err := time.Parse(layout, value); err == nil {
+			return ts, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported time format: %s", value)
+}
+
+func parseJSONIntArray(raw string) []int {
+	if strings.TrimSpace(raw) == "" {
+		return []int{}
+	}
+	var ints []int
+	if err := json.Unmarshal([]byte(raw), &ints); err == nil {
+		return ints
+	}
+	var numbers []float64
+	if err := json.Unmarshal([]byte(raw), &numbers); err == nil {
+		ints = make([]int, 0, len(numbers))
+		for _, value := range numbers {
+			ints = append(ints, int(value))
+		}
+		return ints
+	}
+	return []int{}
 }
 
 func (d *Database) GetSystemStatus() *SystemStatus {
@@ -1656,6 +1838,7 @@ func (d *Database) GetSettings() (map[string]interface{}, error) {
 		}
 	}
 	settings["video_roots"] = roots
+	settings["identity_categories"] = NormalizeIdentityCategories(settings["identity_categories"])
 	return settings, nil
 }
 
@@ -1719,6 +1902,10 @@ func (d *Database) SaveSettings(settings map[string]interface{}) error {
 		if err := d.upsertVideoRootsTx(roots); err != nil {
 			return err
 		}
+	}
+
+	if rawCategories, ok := settings["identity_categories"]; ok {
+		settings["identity_categories"] = NormalizeIdentityCategories(rawCategories)
 	}
 
 	data, _ := json.Marshal(settings)

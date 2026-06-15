@@ -216,13 +216,18 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) error {
 		}
 
 		for _, event := range a.ruleEngine.Evaluate(1280, 720, personResults, faceResults, poseResults, map[int]string{}) {
+			snapshotPath := ""
+			if savedPath, saveErr := a.saveThumbnail("event", jpegData); saveErr == nil {
+				snapshotPath = savedPath
+			}
 			if err := a.db.InsertEvent(&db.Event{
-				CameraID:   vf.CameraID,
-				EventType:  event.EventType,
-				Severity:   event.Severity,
-				StartTime:  detectionTimestamp,
-				EndTime:    detectionTimestamp,
-				Confidence: event.Confidence,
+				CameraID:     vf.CameraID,
+				EventType:    event.EventType,
+				Severity:     event.Severity,
+				StartTime:    detectionTimestamp,
+				EndTime:      detectionTimestamp,
+				Confidence:   event.Confidence,
+				SnapshotPath: snapshotPath,
 			}); err != nil {
 				log.Printf("  insert event: %v", err)
 			}

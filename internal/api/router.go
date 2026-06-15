@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -640,6 +641,14 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if rawCategories, ok := settings["identity_categories"]; ok {
+		categories, err := validateIdentityCategories(rawCategories)
+		if err != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		settings["identity_categories"] = categories
+	}
 	if rawRoots, ok := settings["video_roots"]; ok {
 		roots := make([]db.VideoRoot, 0)
 		if arr, ok := rawRoots.([]interface{}); ok {
@@ -705,7 +714,90 @@ func validateFaceRecognitionSettings(settings map[string]interface{}) error {
 			return fmt.Errorf("body_cluster_distance_threshold must be between 0.1 and 1")
 		}
 	}
+	if value, ok := settings["identity_categories"]; ok {
+		if _, err := validateIdentityCategories(value); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateIdentityCategories(raw interface{}) ([]db.IdentityCategory, error) {
+	inputCategories := coerceIdentityCategoriesForValidation(raw)
+	if len(inputCategories) == 0 {
+		return nil, fmt.Errorf("identity_categories must include reserved categories")
+	}
+	categories := db.NormalizeIdentityCategories(raw)
+
+	allowedValue := regexp.MustCompile(`^[a-z0-9_-]+$`)
+	seen := make(map[string]struct{}, len(inputCategories))
+	required := map[string]bool{
+		"child":    false,
+		"family":   false,
+		"stranger": false,
+		"unknown":  false,
+	}
+
+	for _, category := range inputCategories {
+		value := strings.TrimSpace(category.Value)
+		label := strings.TrimSpace(category.Label)
+		if value == "" {
+			return nil, fmt.Errorf("identity_categories value must not be empty")
+		}
+		if label == "" {
+			return nil, fmt.Errorf("identity_categories label must not be empty")
+		}
+		if !allowedValue.MatchString(value) {
+			return nil, fmt.Errorf("identity_categories value %q must contain only lowercase letters, numbers, underscores, or hyphens", value)
+		}
+		if _, exists := seen[value]; exists {
+			return nil, fmt.Errorf("identity_categories value %q is duplicated", value)
+		}
+		seen[value] = struct{}{}
+		if _, ok := required[value]; ok {
+			required[value] = true
+		}
+	}
+
+	for value, present := range required {
+		if !present {
+			return nil, fmt.Errorf("identity_categories must include reserved category %q", value)
+		}
+	}
+	return categories, nil
+}
+
+func coerceIdentityCategoriesForValidation(raw interface{}) []db.IdentityCategory {
+	switch values := raw.(type) {
+	case []db.IdentityCategory:
+		return values
+	case []interface{}:
+		items := make([]db.IdentityCategory, 0, len(values))
+		for _, rawItem := range values {
+			item, ok := rawItem.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			items = append(items, db.IdentityCategory{
+				Value:   asString(item["value"]),
+				Label:   asString(item["label"]),
+				Builtin: asBool(item["builtin"], false),
+			})
+		}
+		return items
+	case []map[string]interface{}:
+		items := make([]db.IdentityCategory, 0, len(values))
+		for _, item := range values {
+			items = append(items, db.IdentityCategory{
+				Value:   asString(item["value"]),
+				Label:   asString(item["label"]),
+				Builtin: asBool(item["builtin"], false),
+			})
+		}
+		return items
+	default:
+		return nil
+	}
 }
 
 func numericSetting(value interface{}) (float64, bool) {

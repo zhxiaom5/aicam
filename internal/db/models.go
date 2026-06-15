@@ -182,15 +182,22 @@ type PersonResult struct {
 }
 
 type EventResult struct {
-	ID           int      `json:"id"`
-	CameraName   string   `json:"camera_name"`
-	EventType    string   `json:"event_type"`
-	Severity     string   `json:"severity"`
-	StartTime    string   `json:"start_time"`
-	PersonLabels []string `json:"person_labels"`
-	Confidence   float64  `json:"confidence"`
-	SnapshotURL  string   `json:"snapshot_url"`
-	Reviewed     bool     `json:"reviewed"`
+	ID             int      `json:"id"`
+	CameraID       int      `json:"camera_id"`
+	CameraName     string   `json:"camera_name"`
+	EventType      string   `json:"event_type"`
+	Severity       string   `json:"severity"`
+	StartTime      string   `json:"start_time"`
+	EndTime        string   `json:"end_time"`
+	PersonLabels   []string `json:"person_labels"`
+	Confidence     float64  `json:"confidence"`
+	SnapshotURL    string   `json:"snapshot_url"`
+	Reviewed       bool     `json:"reviewed"`
+	VideoFileID    int      `json:"video_file_id"`
+	FileName       string   `json:"file_name"`
+	FrameOffsetSec float64  `json:"frame_offset_sec"`
+	StartOffsetSec float64  `json:"start_offset_sec"`
+	EndOffsetSec   float64  `json:"end_offset_sec"`
 }
 
 type AnalysisTaskResult struct {

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, Film, RefreshCw } from "lucide-react";
 import EventCard from "../components/EventCard";
 import { getEvents, reviewEvent } from "../lib/api";
 import type { EventItem } from "../lib/types";
@@ -13,22 +13,32 @@ export default function EventsPage() {
   const [error, setError] = useState("");
   const selectedEventId = Number(searchParams.get("event_id") || 0);
 
-  useEffect(() => {
-    void load();
-  }, []);
-
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const nextEvents = await getEvents();
+      const params: Record<string, string> = {};
+      const cameraId = searchParams.get("camera_id");
+      const dateFrom = searchParams.get("date_from");
+      const dateTo = searchParams.get("date_to");
+      if (cameraId) params.camera_id = cameraId;
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
+      const nextEvents = await getEvents(params);
       setEvents(Array.isArray(nextEvents) ? nextEvents : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载事件失败");
     } finally {
       setLoading(false);
     }
-  }
+  }, [searchParams]);
+
+  useEffect(() => {
+    const handle = window.requestAnimationFrame(() => {
+      void load();
+    });
+    return () => window.cancelAnimationFrame(handle);
+  }, [load]);
 
   async function handleReview(eventId: number) {
     await reviewEvent(eventId, true);
@@ -43,6 +53,20 @@ export default function EventsPage() {
     () => events.find((event) => event.id === selectedEventId) || events[0] || null,
     [events, selectedEventId],
   );
+
+  function formatDateTime(value: string) {
+    if (!value) return "未记录";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString("zh-CN");
+  }
+
+  function toEventDate(value: string) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toISOString().slice(0, 10);
+  }
 
   return (
     <div>
@@ -77,7 +101,11 @@ export default function EventsPage() {
                   key={event.id}
                   event={event}
                   onReview={() => void handleReview(event.id)}
-                  onClick={() => setSearchParams({ event_id: String(event.id) })}
+                  onClick={() => {
+                    const nextParams = new URLSearchParams(searchParams);
+                    nextParams.set("event_id", String(event.id));
+                    setSearchParams(nextParams);
+                  }}
                 />
               ))
             ) : (
@@ -92,7 +120,19 @@ export default function EventsPage() {
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
                 <div style={{ fontSize: 16, fontWeight: 600 }}>事件详情</div>
                 <button
-                  onClick={() => navigate(`/search`)}
+                  onClick={() => {
+                    if (!selectedEvent) return;
+                    const params = new URLSearchParams();
+                    if (selectedEvent.cameraId) {
+                      params.set("camera_id", String(selectedEvent.cameraId));
+                    }
+                    const day = toEventDate(selectedEvent.startTime);
+                    if (day) {
+                      params.set("date_from", day);
+                      params.set("date_to", day);
+                    }
+                    navigate(`/search?${params.toString()}`);
+                  }}
                   style={smallBtn}
                 >
                   打开录像检索
@@ -100,11 +140,18 @@ export default function EventsPage() {
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
                 <InfoItem label="摄像头" value={selectedEvent.cameraName} />
-                <InfoItem label="开始时间" value={selectedEvent.startTime} />
-                <InfoItem label="结束时间" value={selectedEvent.endTime} />
+                <InfoItem label="开始时间" value={formatDateTime(selectedEvent.startTime)} />
+                <InfoItem label="结束时间" value={formatDateTime(selectedEvent.endTime)} />
                 <InfoItem label="置信度" value={`${(selectedEvent.confidence * 100).toFixed(0)}%`} />
                 <InfoItem label="涉及人物" value={selectedEvent.personLabels.length > 0 ? selectedEvent.personLabels.join(", ") : "未关联人物"} />
                 <InfoItem label="状态" value={selectedEvent.reviewed ? "已查看" : "未查看"} />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
+                <InfoItem label="关联录像" value={selectedEvent.fileName || "未找到关联录像"} />
+                <InfoItem
+                  label="命中时间段"
+                  value={`${Math.round(selectedEvent.startOffsetSec ?? selectedEvent.frameOffsetSec ?? 0)}秒 - ${Math.round(selectedEvent.endOffsetSec ?? selectedEvent.frameOffsetSec ?? 0)}秒`}
+                />
               </div>
               <div style={{ borderRadius: 10, overflow: "hidden", border: "1px solid var(--border-color)", background: "#0a0a0a", minHeight: 260, display: "flex", alignItems: "center", justifyContent: "center" }}>
                 {selectedEvent.snapshotUrl ? (
@@ -112,6 +159,10 @@ export default function EventsPage() {
                 ) : (
                   <div style={{ color: "var(--text-muted)", fontSize: 12 }}>当前事件没有截图</div>
                 )}
+              </div>
+              <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 12 }}>
+                <Film size={14} />
+                <span>{selectedEvent.videoFileId ? `已关联录像 #${selectedEvent.videoFileId}` : "当前事件尚未关联具体录像文件"}</span>
               </div>
             </>
           ) : (

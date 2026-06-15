@@ -14,6 +14,7 @@ import {
   getBodies,
   getBodyChart,
   getPersons,
+  getSettings,
   linkBodyToFace,
   mergeBodies,
   unlinkBodyFromFace,
@@ -21,15 +22,15 @@ import {
   toThumbnailUrl,
 } from "../lib/api";
 import AppearanceTrend from "../components/AppearanceTrend";
+import { normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
 
-const categoryOptions = [
-  { value: "child", label: "孩子" },
-  { value: "family", label: "家人" },
-  { value: "stranger", label: "陌生人" },
-  { value: "unknown", label: "未分类" },
-];
-
-function BodyChart({ bodyId }: { bodyId: number }) {
+function BodyChart({
+  bodyId,
+  onSelectDate,
+}: {
+  bodyId: number;
+  onSelectDate?: (date: string) => void;
+}) {
   const [data, setData] = useState<any[]>([]);
   useEffect(() => {
     getBodyChart(bodyId)
@@ -41,6 +42,7 @@ function BodyChart({ bodyId }: { bodyId: number }) {
       data={data}
       color="var(--accent-green)"
       emptyText="近 7 天无出现记录"
+      onSelectDate={onSelectDate}
     />
   );
 }
@@ -49,6 +51,7 @@ export default function BodiesPage() {
   const navigate = useNavigate();
   const [bodies, setBodies] = useState<any[]>([]);
   const [persons, setPersons] = useState<any[]>([]);
+  const [categories, setCategories] = useState<IdentityCategory[]>([]);
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [savingId, setSavingId] = useState<number | null>(null);
@@ -58,12 +61,14 @@ export default function BodiesPage() {
   }, []);
 
   async function load() {
-    const [bodyData, personData] = await Promise.all([
+    const [bodyData, personData, settings] = await Promise.all([
       getBodies().catch(() => []),
       getPersons().catch(() => []),
+      getSettings().catch(() => ({})),
     ]);
     setBodies(Array.isArray(bodyData) ? bodyData : []);
     setPersons(Array.isArray(personData) ? personData : []);
+    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
   }
 
   async function saveBody(
@@ -95,6 +100,12 @@ export default function BodiesPage() {
 
   function openSearch(bodyId: number) {
     navigate(`/search?mode=body&body_id=${bodyId}`);
+  }
+
+  function openSearchByDate(bodyId: number, date: string) {
+    navigate(
+      `/search?mode=body&body_id=${bodyId}&date_from=${date}&date_to=${date}`,
+    );
   }
 
   const filtered = bodies.filter((item) =>
@@ -269,12 +280,18 @@ export default function BodiesPage() {
                   }
                   style={inputStyle}
                 >
-                  {categoryOptions.map((option) => (
+                  {categories.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
                   ))}
                 </select>
+                <button
+                  onClick={() => navigate("/settings#identity-categories")}
+                  style={actionBtn}
+                >
+                  管理分类
+                </button>
                 <div style={{ display: "flex", gap: 8 }}>
                   <select
                     value={body.linkedFacePersonId || ""}
@@ -319,7 +336,10 @@ export default function BodiesPage() {
                 </div>
               </div>
 
-              <BodyChart bodyId={body.id} />
+              <BodyChart
+                bodyId={body.id}
+                onSelectDate={(date) => openSearchByDate(body.id, date)}
+              />
             </div>
           ))
         ) : (

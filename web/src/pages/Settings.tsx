@@ -15,6 +15,11 @@ import {
   stopWatch,
   validateVideoRootPath,
 } from '../lib/api'
+import {
+  DEFAULT_IDENTITY_CATEGORIES,
+  normalizeIdentityCategories,
+  type IdentityCategory,
+} from '../lib/categories'
 
 type VideoRoot = {
   id?: number
@@ -45,6 +50,7 @@ export default function SettingsPage() {
   const [password, setPassword] = useState('')
   const [retentionDays, setRetentionDays] = useState('90')
   const [thumbnailRetention, setThumbnailRetention] = useState('30')
+  const [identityCategories, setIdentityCategories] = useState<IdentityCategory[]>(DEFAULT_IDENTITY_CATEGORIES)
   const [cameras, setCameras] = useState<any[]>([])
   const [scanCandidates, setScanCandidates] = useState<any[]>([])
   const [watchStatus, setWatchStatus] = useState<any>({})
@@ -83,6 +89,7 @@ export default function SettingsPage() {
       setPassword(String(settings.password ?? ''))
       setRetentionDays(String(settings.retentionDays ?? '90'))
       setThumbnailRetention(String(settings.thumbnailRetention ?? '30'))
+      setIdentityCategories(normalizeIdentityCategories(settings.identityCategories))
       setVideoRoots(
         Array.isArray(settings.videoRoots) && settings.videoRoots.length > 0
           ? settings.videoRoots.map((root: any) => ({ ...root, valid: null, error: '' }))
@@ -118,6 +125,11 @@ export default function SettingsPage() {
         password,
         retention_days: Number(retentionDays),
         thumbnail_retention: Number(thumbnailRetention),
+        identity_categories: identityCategories.map((category) => ({
+          value: category.value,
+          label: category.label,
+          builtin: category.builtin,
+        })),
         video_roots: videoRoots.map((root) => ({
           name: root.name || root.path,
           path: root.path,
@@ -350,6 +362,55 @@ export default function SettingsPage() {
               help="调高后更容易把相似人形合到同一身份；调低后拆分更细但会出现更多人形候选。修改后需要重新聚合或重新识别。"
             />
           </Panel>
+
+          <div id="identity-categories">
+          <Panel title="身份分类管理" icon={<SettingsIcon size={16} color="var(--accent-blue)" />}>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 14 }}>
+              管理人脸管理、人形管理和检索页使用的分类。保留分类可改显示名称，但不能删除；新增自定义分类不会自动参与儿童/陌生人规则。
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {identityCategories.map((category, index) => (
+                <div key={category.value} style={rootCard}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr auto', gap: 8, alignItems: 'center' }}>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      {category.builtin ? '保留分类' : '自定义分类'}
+                    </div>
+                    <input
+                      aria-label={`分类-${category.value}`}
+                      value={category.label}
+                      onChange={(e) => setIdentityCategories((prev) => prev.map((item, idx) => idx === index ? { ...item, label: e.target.value } : item))}
+                      placeholder="分类显示名称"
+                      style={formInput}
+                    />
+                    <button
+                      onClick={() => setIdentityCategories((prev) => prev.filter((_, idx) => idx !== index))}
+                      disabled={category.builtin}
+                      style={{ ...smallBtn, opacity: category.builtin ? 0.5 : 1, cursor: category.builtin ? 'not-allowed' : 'pointer' }}
+                      title={category.builtin ? '保留分类不可删除' : '删除分类'}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
+                    标识值: {category.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+              <button
+                onClick={() => setIdentityCategories((prev) => [...prev, {
+                  value: `custom_${Date.now()}`,
+                  label: `自定义分类${prev.filter((item) => !item.builtin).length + 1}`,
+                  builtin: false,
+                }])}
+                style={actionBtn}
+              >
+                <Plus size={14} /> 添加分类
+              </button>
+            </div>
+          </Panel>
+          </div>
 
           <Panel title="录像目录列表" icon={<Folder size={16} color="var(--accent-blue)" />}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

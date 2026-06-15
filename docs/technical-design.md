@@ -4,6 +4,17 @@
 
 ## 1. 架构总览
 
+### 1.0 Dashboard 加载策略
+
+- 仪表盘首屏采用“壳先出、数据后到”模式：
+  - 页面标题、操作按钮、卡片容器、时间线容器、摄像头状态容器、最近事件容器先同步渲染
+  - `system status`、`inference status`、`timeline`、`cameras`、`events` 分别异步请求，互不阻塞
+  - 每个分区独立维护 `loading / ready / error / empty` 状态
+- 禁止使用单个 `Promise.all` 阻塞整个仪表盘内容显示
+- 当某个分区尚未返回时：
+  - 指标卡片显示加载中的占位值
+  - 时间线、摄像头状态、最近事件显示局部“加载中”文案或骨架态
+  - 已经返回的分区应立即展示真实数据，不等待其他分区
 ### 1.1 系统架构图
 
 ```
@@ -153,8 +164,12 @@ SurveillanceStation @TimeLapse 目录布局：
 - 定时触发（Go 内置 `time.Ticker`，默认每日 8:00）
 - 查询索引数据库，聚合前一日数据
 - 生成结构化摘要 JSON，存入数据库
-- 摘要内容至少包括：`status`、`status_message`、`persons`、`face_appearance_count`、`body_appearance_count`、`event_count`、`event_type_counts`、`activity_count`、`activity_percent`
+- 摘要内容至少包括：`status`、`status_message`、`persons`、`bodies`、`danger_events`、`face_appearance_count`、`body_appearance_count`、`event_count`、`event_type_counts`、`activity_count`、`activity_percent`
+- 其中 `activity_count` 的产品语义为“活动片段数”，即将同一天同一摄像头的连续活动检测按时间缺口聚合后的录像段数；不再直接显示原始检测帧数
+- `event_type_counts` 在前端必须解释为“按事件类型统计当日命中次数”，并渲染为横向分布条或等价图表，同时展示每类事件的次数与占比
 - `persons` 必须基于 `identity_appearances` 聚合，不得继续把帧级 detections 数误当“出现次数”
+- `bodies` 必须基于 `identity_appearances(identity_type='body')` 与 `body_identities` 聚合，至少输出 `label`、`category`、`appearances`、`time_ranges`
+- `danger_events` 必须基于 `events` 按 `event_type` 聚合，至少输出 `event_type`、`count`、`time_ranges`
 - 若当天该摄像头存在真实录像但没有任何人脸、人形或风险事件，也必须落一条 `status=empty` 的摘要记录，供前端展示“已分析但无命中”的真实状态
 
 #### Python Sidecar (推理服务)
@@ -176,7 +191,14 @@ SurveillanceStation @TimeLapse 目录布局：
 - 人脸管理接口：`GET /api/persons`、`PUT /api/persons/{id}`、`POST /api/persons/merge`
 - 人形管理接口：`GET /api/bodies`、`PUT /api/bodies/{id}`、`POST /api/bodies/merge`、`POST /api/bodies/{id}/link-face`、`POST /api/bodies/{id}/unlink-face`
 - 双模式检索接口：`GET /api/search/faces`、`GET /api/search/bodies`
+- 左侧主导航应包含 `/events` 一级入口，展示名称为“危险事件”
 - 前端路由约定：`/search?mode=face&person_id={id}` 与 `/search?mode=body&body_id={id}` 可直接打开带预筛选条件的录像检索页面
+- 时间分布图交互约定：人脸/人形管理页的近 7 天趋势图点击某一天的柱状条或日期文本时，应分别跳转到 `/search?mode=face&person_id={id}&date_from=YYYY-MM-DD&date_to=YYYY-MM-DD` 与 `/search?mode=body&body_id={id}&date_from=YYYY-MM-DD&date_to=YYYY-MM-DD`
+- 每日摘要统计卡片跳转约定：
+  - 人脸出现：`/search?mode=face&camera_id={camera_id}&date_from={date}&date_to={date}`
+  - 人形出现：`/search?mode=body&camera_id={camera_id}&date_from={date}&date_to={date}`
+  - 危险事件：`/events?camera_id={camera_id}&date_from={date}&date_to={date}`
+  - 若摘要为全局摘要且无 `camera_id`，则仅带日期过滤
 - 提供任务查询接口，暴露 `analysis_tasks` 的真实状态、错误信息和关联摄像头/录像文件
 - 通过 `embed.FS` 托管 React 前端构建产物
 - 无状态设计，所有状态在 SQLite
@@ -501,6 +523,21 @@ Pillow>=10.0
 | date_to | string | 否 | 结束日期 |
 | reviewed | bool | 否 | 是否已查看 |
 
+- 返回结果必须包含真实 `end_time`
+- 返回结果必须尽量补足真实 `snapshot_url`
+  - 优先使用 `events.snapshot_path`
+  - 若事件本身没有截图，则允许回退到同时间点相关 detection 的缩略图
+  - 若两者都不存在，则前端显示真实空状态
+- 返回结果必须补充事件关联录像上下文：
+  - `camera_id`
+  - `video_file_id`
+  - `file_name`
+  - `frame_offset_sec`
+  - `start_offset_sec`
+  - `end_offset_sec`
+- `person_labels` 必须从 `person_ids` 真实解析；若暂无关联身份则返回空数组而不是伪造姓名
+- 事件详情页“打开录像检索”必须基于事件返回的真实摄像头与日期上下文跳转，不得只是进入无筛选条件的检索页
+
 ### 4.2 摘要接口
 
 #### GET /api/summaries
@@ -557,9 +594,30 @@ Pillow>=10.0
 
 获取当前配置。
 
+- 返回值应包含 `identity_categories`：
+  - `value`: 稳定内部值，如 `child/family/stranger/unknown/custom_xxx`
+  - `label`: 页面显示名
+  - `builtin`: 是否为保留分类
+- 必须始终返回四个保留分类：`child / family / stranger / unknown`
+- 人脸管理、人形管理、摘要页分类展示、录像检索人物分类展示都应优先消费该配置
+- 人脸管理与人形管理的分类选择器旁应提供快捷导航，跳转到 `/settings#identity-categories`
+
 #### PUT /api/settings
 
 更新配置（抽帧频率、摘要时间、危险区域、多录像目录、实时监听开关等）。
+
+- 支持更新 `identity_categories`
+- 服务端校验：
+  - `value` 必须唯一且非空
+  - `label` 必须非空
+  - `child / family / stranger / unknown` 不可缺失
+  - 仅允许删除 `builtin=false` 的自定义分类
+
+#### identity_categories 规则
+
+- 保留分类 `child/family/stranger/unknown` 的 `value` 是规则引擎依赖的稳定语义键
+- 用户允许修改其中文显示名，但规则引擎仍按 `value` 工作，不按 `label` 工作
+- 自定义分类允许用于人脸管理 / 人形管理打标，但不会自动参与儿童安全规则判断
 
 #### POST /api/system/validate-path
 

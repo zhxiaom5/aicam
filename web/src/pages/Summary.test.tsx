@@ -1,18 +1,26 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import SummaryPage from "./Summary";
+
+function SearchRouteProbe() {
+  const location = useLocation();
+  return <div>{location.pathname + location.search}</div>;
+}
 
 const apiMocks = vi.hoisted(() => ({
   getSummaries: vi.fn(),
   getCameras: vi.fn(),
+  getSettings: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
   getSummaries: apiMocks.getSummaries,
   getCameras: apiMocks.getCameras,
+  getSettings: apiMocks.getSettings,
 }));
 
 describe("SummaryPage", () => {
@@ -21,7 +29,19 @@ describe("SummaryPage", () => {
     vi.clearAllMocks();
   });
 
+  function mockSettings() {
+    apiMocks.getSettings.mockResolvedValue({
+      identityCategories: [
+        { value: "child", label: "孩子", builtin: true },
+        { value: "family", label: "家人", builtin: true },
+        { value: "stranger", label: "陌生人", builtin: true },
+        { value: "unknown", label: "未分类", builtin: true },
+      ],
+    });
+  }
+
   it("renders structured summary stats instead of raw JSON", async () => {
+    mockSettings();
     apiMocks.getCameras.mockResolvedValue([
       { id: 33, name: "正常-客厅摄像头2", enabled: true },
     ]);
@@ -42,6 +62,21 @@ describe("SummaryPage", () => {
               timeRanges: ["19:33:41~19:34:54"],
             },
           ],
+          bodies: [
+            {
+              label: "body-11",
+              category: "unknown",
+              appearances: 12,
+              timeRanges: ["19:33:41~19:35:01"],
+            },
+          ],
+          dangerEvents: [
+            {
+              eventType: "fall",
+              count: 1,
+              timeRanges: ["19:34:57~19:35:02"],
+            },
+          ],
           faceAppearanceCount: 2,
           bodyAppearanceCount: 5,
           eventCount: 1,
@@ -52,7 +87,11 @@ describe("SummaryPage", () => {
       },
     ]);
 
-    render(<SummaryPage />);
+    render(
+      <MemoryRouter>
+        <SummaryPage />
+      </MemoryRouter>,
+    );
 
     await waitFor(() => {
       expect(screen.getByText("正常-客厅摄像头2")).toBeTruthy();
@@ -61,20 +100,175 @@ describe("SummaryPage", () => {
     expect(screen.getByText("人脸出现")).toBeTruthy();
     expect(screen.getByText("人形出现")).toBeTruthy();
     expect(screen.getByText("危险事件")).toBeTruthy();
-    expect(screen.getByText("活动帧数")).toBeTruthy();
-    expect(screen.getByText("跌倒/躺倒")).toBeTruthy();
+    expect(screen.getByText("活动片段数")).toBeTruthy();
+    expect(screen.getAllByText("跌倒/躺倒").length).toBeGreaterThan(0);
     expect(screen.getByText("正正")).toBeTruthy();
+    expect(screen.getByText("人形身份摘要")).toBeTruthy();
+    expect(screen.getByText("body-11")).toBeTruthy();
+    expect(screen.getByText("危险事件摘要")).toBeTruthy();
+    expect(screen.getByText("19:34:57~19:35:02")).toBeTruthy();
+  });
+
+  it("renders event distribution as bars with counts and ratios", async () => {
+    mockSettings();
+    apiMocks.getCameras.mockResolvedValue([
+      { id: 33, name: "正常-客厅摄像头2", enabled: true },
+    ]);
+    apiMocks.getSummaries.mockResolvedValue([
+      {
+        id: 1,
+        date: "2026-06-14",
+        cameraId: 33,
+        generatedAt: "2026-06-15T08:00:00Z",
+        content: {
+          status: "ready",
+          statusMessage: "已生成真实摘要",
+          persons: [],
+          bodies: [],
+          dangerEvents: [],
+          faceAppearanceCount: 2,
+          bodyAppearanceCount: 5,
+          eventCount: 5,
+          eventTypeCounts: { fall: 4, climbing: 1 },
+          activityCount: 12,
+          activityPercent: 0.39,
+        },
+      },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <SummaryPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("正常-客厅摄像头2")).toBeTruthy();
+    });
+
+    expect(screen.getByText("按事件类型统计当日命中次数")).toBeTruthy();
+    expect(screen.getByText("4 · 80%")).toBeTruthy();
+    expect(screen.getByText("1 · 20%")).toBeTruthy();
+    expect(screen.getByTestId("summary-event-bar-fall")).toBeTruthy();
+    expect(screen.getByTestId("summary-event-bar-climbing")).toBeTruthy();
   });
 
   it("explains when no summaries have been generated for the selected day", async () => {
+    mockSettings();
     apiMocks.getCameras.mockResolvedValue([]);
     apiMocks.getSummaries.mockResolvedValue([]);
 
-    render(<SummaryPage />);
+    render(
+      <MemoryRouter>
+        <SummaryPage />
+      </MemoryRouter>,
+    );
 
     await waitFor(() => {
       expect(
         screen.getByText("当前日期暂无摘要记录，可能尚未生成或当天没有可分析录像"),
+      ).toBeTruthy();
+    });
+  });
+
+  it("navigates to search with summary filters when face/body stats are clicked", async () => {
+    mockSettings();
+    apiMocks.getCameras.mockResolvedValue([
+      { id: 33, name: "正常-客厅摄像头2", enabled: true },
+    ]);
+    apiMocks.getSummaries.mockResolvedValue([
+      {
+        id: 1,
+        date: "2026-06-14",
+        cameraId: 33,
+        generatedAt: "2026-06-15T08:00:00Z",
+        content: {
+          status: "ready",
+          statusMessage: "已生成真实摘要",
+          persons: [],
+          bodies: [],
+          dangerEvents: [],
+          faceAppearanceCount: 2,
+          bodyAppearanceCount: 5,
+          eventCount: 1,
+          eventTypeCounts: { fall: 1 },
+          activityCount: 344,
+          activityPercent: 0.39,
+        },
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={["/summary"]}>
+        <Routes>
+          <Route path="/summary" element={<SummaryPage />} />
+          <Route path="/search" element={<SearchRouteProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("正常-客厅摄像头2")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("summary-stat-face"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "/search?mode=face&camera_id=33&date_from=2026-06-14&date_to=2026-06-14",
+        ),
+      ).toBeTruthy();
+    });
+  });
+
+  it("navigates to events with summary filters when event stat is clicked", async () => {
+    mockSettings();
+    apiMocks.getCameras.mockResolvedValue([
+      { id: 33, name: "正常-客厅摄像头2", enabled: true },
+    ]);
+    apiMocks.getSummaries.mockResolvedValue([
+      {
+        id: 1,
+        date: "2026-06-14",
+        cameraId: 33,
+        generatedAt: "2026-06-15T08:00:00Z",
+        content: {
+          status: "ready",
+          statusMessage: "已生成真实摘要",
+          persons: [],
+          bodies: [],
+          dangerEvents: [],
+          faceAppearanceCount: 2,
+          bodyAppearanceCount: 5,
+          eventCount: 1,
+          eventTypeCounts: { fall: 1 },
+          activityCount: 344,
+          activityPercent: 0.39,
+        },
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={["/summary"]}>
+        <Routes>
+          <Route path="/summary" element={<SummaryPage />} />
+          <Route path="/events" element={<SearchRouteProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("正常-客厅摄像头2")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("summary-stat-events"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "/events?camera_id=33&date_from=2026-06-14&date_to=2026-06-14",
+        ),
       ).toBeTruthy();
     });
   });

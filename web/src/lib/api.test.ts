@@ -7,7 +7,7 @@ describe('getEvents', () => {
     vi.restoreAllMocks()
   })
 
-  it('normalizes null person labels to an empty array', async () => {
+  it('normalizes null person labels to an empty array and thumbnail URLs', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -22,8 +22,10 @@ describe('getEvents', () => {
             end_time: '2026-04-15T17:07:26Z',
             person_labels: null,
             confidence: 0.65,
-            snapshot_url: '',
+            snapshot_url: 'event-1.jpg',
             reviewed: false,
+            video_file_id: 18,
+            frame_offset_sec: 24,
           },
         ],
       }),
@@ -34,6 +36,7 @@ describe('getEvents', () => {
     expect(events).toHaveLength(1)
     expect(events[0].personLabels).toEqual([])
     expect(events[0].cameraName).toBe('山东老家天井2')
+    expect(events[0].snapshotUrl).toBe('/api/thumbnails?path=event-1.jpg')
   })
 
   it('posts reviewed status to the backend', async () => {
@@ -50,6 +53,25 @@ describe('getEvents', () => {
       expect.objectContaining({
         method: 'POST',
       }),
+    )
+  })
+
+  it('passes query params when loading filtered events', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [],
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await getEvents({
+      camera_id: '33',
+      date_from: '2026-06-14',
+      date_to: '2026-06-14',
+    })
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/search/events?camera_id=33&date_from=2026-06-14&date_to=2026-06-14',
+      expect.any(Object),
     )
   })
 
@@ -75,6 +97,21 @@ describe('getEvents', () => {
                   time_ranges: ['19:33:41~19:34:54'],
                 },
               ],
+              bodies: [
+                {
+                  label: 'body-11',
+                  category: 'unknown',
+                  appearances: 12,
+                  time_ranges: ['19:33:41~19:35:01'],
+                },
+              ],
+              danger_events: [
+                {
+                  event_type: 'fall',
+                  count: 1,
+                  time_ranges: ['19:34:57~19:35:02'],
+                },
+              ],
               face_appearance_count: 2,
               body_appearance_count: 5,
               event_count: 1,
@@ -92,6 +129,8 @@ describe('getEvents', () => {
     expect(summaries).toHaveLength(1)
     expect(summaries[0].content.faceAppearanceCount).toBe(2)
     expect(summaries[0].content.persons[0].timeRanges).toEqual(['19:33:41~19:34:54'])
+    expect(summaries[0].content.bodies[0].timeRanges).toEqual(['19:33:41~19:35:01'])
+    expect(summaries[0].content.dangerEvents[0].eventType).toBe('fall')
     expect(summaries[0].content.eventTypeCounts.fall).toBe(1)
   })
 })

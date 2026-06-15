@@ -23,6 +23,13 @@ vi.mock("../lib/api", () => ({
     bodyConfidence: 0.45,
     bodyMinClusterSamples: 4,
     bodyClusterDistanceThreshold: 0.28,
+    identityCategories: [
+      { value: "child", label: "孩子", builtin: true },
+      { value: "family", label: "家人", builtin: true },
+      { value: "stranger", label: "陌生人", builtin: true },
+      { value: "unknown", label: "未分类", builtin: true },
+      { value: "visitor", label: "访客", builtin: false },
+    ],
     maxGpuWorkers: 1,
     retentionDays: 90,
     thumbnailRetention: 30,
@@ -55,6 +62,8 @@ describe("SettingsPage", () => {
     expect(screen.getByText("识别人形的置信度阈值")).toBeTruthy();
     expect(screen.getByText("生成人形身份的最少样本数")).toBeTruthy();
     expect(screen.getByText("生成人形身份的相似度差异阈值")).toBeTruthy();
+    expect(screen.getByText("身份分类管理")).toBeTruthy();
+    expect(screen.getByDisplayValue("访客")).toBeTruthy();
 
     fireEvent.click(screen.getByText("保存设置"));
 
@@ -67,6 +76,9 @@ describe("SettingsPage", () => {
           body_confidence: 0.45,
           body_min_cluster_samples: 4,
           body_cluster_distance_threshold: 0.28,
+          identity_categories: expect.arrayContaining([
+            expect.objectContaining({ value: "visitor", label: "访客", builtin: false }),
+          ]),
         }),
       );
     });
