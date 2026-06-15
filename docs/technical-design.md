@@ -1,0 +1,1014 @@
+# SurveillanceStation GPU 智能分析插件 — 技术方案文档
+
+> 版本: v1.1 | 日期: 2026-06-09 | 状态: Draft（Mac M5 + Python sidecar 修订版）
+
+## 1. 架构总览
+
+### 1.1 系统架构图
+
+```
++---------------------------------------------------------------+
+|                        Web UI (React)                         |
+|                    http://127.0.0.1:8080                      |
++---------------------------+-----------------------------------+
+                            | REST API
++---------------------------v-----------------------------------+
+|                    API Server (Go net/http + chi)              |
+| /search/faces /search/bodies /search/persons /summary /events |
++--+---------+---------+---------+------------------+-----------+
+   |         |         |         |                  |
+   v         v         v         v                  v
++------+ +-------+ +-------+ +--------+ +---------------------+
+|Scan  | |FFmpeg | |Vision | |Summary | | Python Sidecar      |
+|Worker| |Worker | |Worker | |Worker  | | (推理服务进程)       |
++--+---+ +---+---+ +---+---+ +----+---+ +----------+----------+
+   |         |         |         |                  |
+   v         v         v         |      JSON / HTTP / stdio
++--------------------------------v-----------------------+
+|               Local Video Storage                       |
+|  /Users/ted/mnt/disk_for_cam/@TimeLapse/                |
+|    camera_name/ → YYYYMMDDAM/YYYYMMDDPP/ → .mp4        |
++--------------------------------------------------------+
+   |
+   v
++-------------------------------------------------------------+
+|                    Shared Storage                           |
+|  +------------------+  +------------------+                 |
+|  | SQLite Index DB  |  | Face Embedding DB|                 |
+|  +------------------+  +------------------+                 |
+|  +------------------+  +------------------+                 |
+|  | Task Queue (SQL) |  | Config (YAML)   |                 |
+|  +------------------+  +------------------+                 |
++-------------------------------------------------------------+
+```
+
+### 1.2 数据目录结构
+
+SurveillanceStation @TimeLapse 目录布局：
+
+```
+@TimeLapse/
+├── 客厅摄像头/
+│   ├── 20251025PM/
+│   │   ├── 正常-梅州摄像头1-20251025-231609-1761405369.mp4
+│   │   └── ...
+│   ├── 20251030PM/
+│   ├── 20251101AM/
+│   └── @SSRECMETA/            # SS 元数据目录（忽略）
+├── 梅州摄像头1/
+├── 梅州摄像头2/
+├── 山东老家天井2/
+├── 正常-客厅双目摄像头/
+├── 正常-山东老家天井/
+├── 正常-山东老家天井2/
+├── 正常-次卧摄像头/
+```
+
+录像文件命名格式：
+
+```
+{camera_name}-{YYYYMMDD}-{HHMMSS}-{random_id}.mp4
+```
+
+### 1.3 技术选型
+
+| 组件 | 技术选择 | 理由 |
+|------|----------|------|
+| 后端语言 | Go | 单一二进制编译部署，零运行时依赖 |
+| Web 框架 | `net/http` + `chi` router | 标准库优先，chi 轻量且与标准库兼容 |
+| 前端 | React + Vite | 轻量，组件化，构建产物通过 `embed` 嵌入 Go binary |
+| 推理框架 | Python sidecar (Python 3.11 + ultralytics + onnxruntime-silicon) | Mac M5 CoreML/Metal 加速，避免 arm64 CGo 编译复杂度 |
+| 人形检测 | YOLOv8-nano (ultralytics) | 轻量快速，CoreML 后端 |
+| 人形识别 | OSNet ONNX (onnxruntime-silicon) | 输出 ReID embedding，形成辅助身份候选 |
+| 人脸检测 | SCRFD ONNX (onnxruntime-silicon) | 速度快精度高，Apple Silicon 优化 |
+| 人脸识别 | ArcFace ONNX (onnxruntime-silicon) | 业界标准人脸特征提取 |
+| 姿态估计 | YOLOv8n-pose (ultralytics) | 与检测统一框架 |
+| 视频解码 | ffmpeg | macOS 原生支持，通过 Go `os/exec` 调用 |
+| 数据库 | SQLite (WAL 模式)，`modernc.org/sqlite` 纯 Go 驱动 | 零 CGo 依赖，v1 够用 |
+| 任务调度 | goroutine + channel + SQLite 任务表 | 语言内置并发，无需外部调度器 |
+| 配置管理 | YAML 配置文件（`gopkg.in/yaml.v3`） | 简单可读 |
+| 构建 | `go build` → 单一二进制 + Python 虚拟环境 | Go 前端 embed，Python 侧独立 venv |
+
+### 1.3.1 真实 E2E 基线
+
+- 真实端到端验证以 `/Users/ted/mnt/disk_for_cam/@TimeLapse/山东老家天井2` 为基线目录
+- 首轮补扫描只选择单个日期目录（优先 `20260321AM`），避免 2GB 级录像导致首轮 E2E 超时
+- 若该摄像头真实视频未产出人脸、事件或摘要，前端应展示真实空状态，不能以 mock 数据补齐
+
+### 1.4 模块职责
+
+#### Scanner Worker (扫描调度器)
+
+- 扫描 @TimeLapse 录像目录，发现新录像文件
+- 解析目录结构提取摄像头名：`@TimeLapse/{camera_name}/{YYYYMMDDAM|YYYYMMDDPP}/*.mp4`
+- 从文件名解析时间信息：`{camera_name}-{YYYYMMDD}-{HHMMSS}-{random_id}.mp4`
+- 维护录像文件索引表，跟踪分析状态（待分析/分析中/已完成）
+- 按摄像头 + 时间顺序生成分析任务，避免重复分析
+- 实现为 goroutine，通过 channel 与主流程通信
+
+#### FFmpeg Worker (抽帧服务)
+
+- 接收分析任务（录像文件路径 + 时间段）
+- 通过 `os/exec` 调用 ffmpeg 使用 VideoToolbox 硬件加速解码，按配置频率抽帧
+- 输出 JPEG 帧写入临时目录，或通过 `io.Pipe` 传递到 Vision Worker
+- 支持跳帧：已分析过的时间段自动跳过
+
+#### Vision Worker (推理编排)
+
+- 从 FFmpeg Worker 接收帧序列
+- 通过 HTTP 请求或 stdio 调用 Python sidecar 推理服务
+- 依次执行：人形检测 → 人形 ReID → 人脸检测 → 人脸识别 → 姿态估计
+- 将结果写入索引数据库
+- 危险动作规则引擎：基于检测结果 + 区域规则 + 姿态规则判定风险事件
+- 控制最大并发推理数（Mac M5 默认 2，可配置）
+
+#### Summary Worker (摘要生成)
+
+- 定时触发（Go 内置 `time.Ticker`，默认每日 8:00）
+- 查询索引数据库，聚合前一日数据
+- 生成结构化摘要 JSON，存入数据库
+- 摘要内容至少包括：`status`、`status_message`、`persons`、`face_appearance_count`、`body_appearance_count`、`event_count`、`event_type_counts`、`activity_count`、`activity_percent`
+- `persons` 必须基于 `identity_appearances` 聚合，不得继续把帧级 detections 数误当“出现次数”
+- 若当天该摄像头存在真实录像但没有任何人脸、人形或风险事件，也必须落一条 `status=empty` 的摘要记录，供前端展示“已分析但无命中”的真实状态
+
+#### Python Sidecar (推理服务)
+
+- 独立 Python 3.11 进程，通过 HTTP API 或 stdio JSON 协议与 Go 主进程通信
+- 加载 `onnxruntime-silicon` session：
+  - `yolov8n.onnx`（人形检测）
+  - `yolov8n-pose.onnx`（姿态估计）
+  - `osnet_x0_25_msmt17.onnx`（人形 ReID）
+  - `det_500m.onnx`（SCRFD 人脸检测）
+  - `w600k_mbf.onnx`（ArcFace 人脸识别）
+- 所有主推理 session 都必须走 CoreML / Metal；不允许整个模型 session 回退为 CPU
+- 允许 ORT 图内少量 shape/control 辅助节点或轻量后处理在 CPU 执行，不视为 CPU fallback
+- 自动管理 ONNX 模型的下载、导出和缓存
+
+#### API Server (Go net/http)
+
+- RESTful API，提供检索、摘要、管理接口
+- 人脸管理接口：`GET /api/persons`、`PUT /api/persons/{id}`、`POST /api/persons/merge`
+- 人形管理接口：`GET /api/bodies`、`PUT /api/bodies/{id}`、`POST /api/bodies/merge`、`POST /api/bodies/{id}/link-face`、`POST /api/bodies/{id}/unlink-face`
+- 双模式检索接口：`GET /api/search/faces`、`GET /api/search/bodies`
+- 前端路由约定：`/search?mode=face&person_id={id}` 与 `/search?mode=body&body_id={id}` 可直接打开带预筛选条件的录像检索页面
+- 提供任务查询接口，暴露 `analysis_tasks` 的真实状态、错误信息和关联摄像头/录像文件
+- 通过 `embed.FS` 托管 React 前端构建产物
+- 无状态设计，所有状态在 SQLite
+
+## 2. 数据模型
+
+### 2.1 SQLite 表结构
+
+#### cameras (摄像头)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| name | TEXT | 摄像头目录名（如"客厅摄像头"） |
+| video_root | TEXT | 该摄像头在 @TimeLapse 下的路径 |
+| enabled | INTEGER | 是否启用分析 |
+| config | TEXT (JSON) | 摄像头专属配置（危险区域坐标等） |
+
+#### video_files (录像文件)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| camera_id | INTEGER FK | 关联摄像头 |
+| file_path | TEXT | 文件绝对路径 |
+| file_name | TEXT | 文件名 |
+| start_time | TEXT (ISO8601) | 录像开始时间（从文件名解析） |
+| end_time | TEXT (ISO8601) | 录像结束时间 |
+| duration_sec | REAL | 时长（秒） |
+| file_size | INTEGER | 文件大小（字节） |
+| status | TEXT | pending/processing/done/error |
+| analyzed_frames | INTEGER | 已分析帧数 |
+| total_frames_estimate | INTEGER | 预估总帧数 |
+| last_analyzed_offset | REAL | 上次分析到的秒数偏移 |
+| created_at | TEXT | 记录创建时间 |
+
+#### persons (人物)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| label | TEXT | 人物标签（孩子A/爸爸/陌生人-001） |
+| category | TEXT | child/family/stranger/unknown |
+| face_embedding | BLOB | 代表人脸特征向量 (512 floats) |
+| thumbnail_path | TEXT | 代表人脸缩略图路径 |
+| face_count | INTEGER | 该人物被检测到的总次数 |
+| is_merged | INTEGER | 是否由聚类合并而来 |
+| created_at | TEXT | 创建时间 |
+
+#### body_identities (人形身份候选)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| label | TEXT | 人形身份标签（默认 Body-001） |
+| category | TEXT | child/family/stranger/unknown |
+| representative_embedding | BLOB | 代表人形特征向量 |
+| thumbnail_path | TEXT | 代表人形截图路径 |
+| appearance_count | INTEGER | 该候选身份出现总次数 |
+| linked_face_person_id | INTEGER FK | 已人工关联的人脸身份 |
+| link_status | TEXT | unlinked/suggested/confirmed |
+| is_merged | INTEGER | 是否由聚类合并而来 |
+| created_at | TEXT | 创建时间 |
+
+#### detections (检测结果)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| video_file_id | INTEGER FK | 关联录像文件 |
+| camera_id | INTEGER FK | 关联摄像头 |
+| timestamp | TEXT (ISO8601) | 录像中的时间戳 |
+| frame_offset_sec | REAL | 帧在录像中的秒数偏移 |
+| detection_type | TEXT | person/face/pose |
+| bbox | TEXT (JSON) | 边界框 [x,y,w,h] |
+| confidence | REAL | 检测置信度 |
+| person_id | INTEGER FK | 关联人物（人脸识别结果） |
+| face_embedding | BLOB | 单次人脸检测的 ArcFace 特征向量，用于重新聚合 |
+| body_identity_id | INTEGER FK | 关联人形身份候选 |
+| body_embedding | BLOB | 人形 ReID 特征向量 |
+| body_match_confidence | REAL | 人形匹配置信度 |
+| pose_keypoints | TEXT (JSON) | 姿态关键点（仅姿态检测） |
+| thumbnail_path | TEXT | 检测缩略图路径 |
+
+说明：
+
+- `timestamp` 必须使用 `video_files.start_time + frame_offset_sec` 计算得到，表示录像中的真实时间，不能写成分析执行时间。
+- 当任务中断后被重新排队时，需要先清理该 `video_file_id` 已写入的部分检测结果，避免重复入库。
+- `detection_type='person'` 继续作为底层人形检测记录来源，不单独新增人形检测明细表。
+
+#### events (事件)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| camera_id | INTEGER FK | 关联摄像头 |
+| event_type | TEXT | danger_zone/climbing/fall/still/child_alone/stranger_near_child |
+| severity | TEXT | low/medium/high |
+| start_time | TEXT | 事件开始时间 |
+| end_time | TEXT | 事件结束时间 |
+| person_ids | TEXT (JSON) | 涉及人物 ID 列表 |
+| detection_ids | TEXT (JSON) | 关联检测结果 ID 列表 |
+| confidence | REAL | 事件置信度 |
+| snapshot_path | TEXT | 事件截图路径 |
+| reviewed | INTEGER | 是否已查看 |
+
+#### summaries (每日摘要)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| date | TEXT | 日期 (YYYY-MM-DD) |
+| camera_id | INTEGER FK | 摄像头（NULL=全局摘要） |
+| content | TEXT (JSON) | 摘要内容 JSON |
+| generated_at | TEXT | 生成时间 |
+
+#### analysis_tasks (分析任务队列)
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER PK | 内部 ID |
+| video_file_id | INTEGER FK | 关联录像文件 |
+| task_type | TEXT | extract_frames/detect/recognize/summarize |
+| status | TEXT | pending/processing/done/error |
+| priority | INTEGER | 优先级（数字越小越优先） |
+| retry_count | INTEGER | 重试次数 |
+| error_message | TEXT | 错误信息 |
+| created_at | TEXT | 创建时间 |
+| started_at | TEXT | 开始时间 |
+| completed_at | TEXT | 完成时间 |
+
+该表需要通过只读任务查询接口暴露给前端任务管理页，用于真实 E2E 轮询：
+
+- 任务 ID
+- 摄像头名
+- 录像文件名 / 文件路径
+- task_type
+- status（pending / processing / done / error）
+- created_at / completed_at
+- error_message
+
+恢复策略：
+
+- 服务启动时，若发现遗留 `processing` 任务，应重置为 `pending` 并重新进入调度。
+- 对应 `video_files.status` 与分析进度需要一并回滚到可重跑状态，避免 UI 长期显示假性运行中。
+
+### 2.2 人脸特征向量存储
+
+- 使用 ArcFace 512 维特征向量
+- 存储为 BLOB (512 x 4 bytes = 2048 bytes)
+- 检索时使用余弦相似度，Go 中通过 `[]float32` 切片在内存中计算
+- v1 不做向量数据库（SQLite 足以支持 10 万级人脸记录）
+
+## 3. Python Sidecar 设计
+
+### 3.1 通信协议
+
+Go 主进程与 Python sidecar 通过 HTTP 通信：
+
+```
+Go Main Process          Python Sidecar (:9090)
+     │                         │
+     │── POST /detect ────────→│  ← 传入帧 JPEG bytes
+     │  { frame: <base64> }    │
+     │←── { persons: [...],   │  ← 返回检测结果
+     │       faces: [...],    │
+     │       poses: [...]     │
+     │     }                  │
+     │                         │
+     │── POST /recognize ─────→│  ← 传入人脸裁剪图像
+     │  { face: <base64> }    │
+     │←── { embedding: [...] }│  ← 返回特征向量
+     │                         │
+     │── POST /recognize-body →│  ← 传入人形裁剪图像
+     │  { body: <base64> }    │
+     │←── { embedding: [...] }│  ← 返回人形 ReID 特征
+     │                         │
+     │── GET /status ─────────→│  ← 健康检查
+     │←── { ready: true,      │
+     │       gpu: true }      │
+```
+
+备选协议：Unix Domain Socket 或 stdio JSON-Lines（用于 latency 敏感场景）。
+
+### 3.2 启动与生命周期
+
+1. Go 主进程启动时检测 `pyserver/venv/` 是否存在
+2. 如果不存在，执行 `python3 -m venv pyserver/venv && pip install -r requirements.txt`
+3. 启动 Python sidecar 为子进程（`exec.Command("pyserver/venv/bin/python", "pyserver/server.py")`）
+4. 轮询 health check 直到 sidecar 就绪
+5. 如果 sidecar 进程异常退出，自动重启（最多 3 次）
+6. Go 主进程退出时向 sidecar 发送 SIGTERM
+
+### 3.3 Python 依赖
+
+```
+# pyserver/requirements.txt
+flask>=3.0       或 fastapi+uvicorn
+ultralytics>=8.0  # YOLOv8 人形检测 + 姿态估计
+onnx>=1.17        # ONNX 运行时基础
+onnxruntime-silicon>=1.17  # Apple Silicon CoreML 后端
+numpy>=1.24
+opencv-python-headless>=4.9
+Pillow>=10.0
+```
+
+### 3.4 人形 ReID 工作流
+
+1. `PersonDetector` 输出 person bbox
+2. Go 侧过滤低置信和过小 bbox（默认高度 `< 80px` 或置信度 `< 0.45` 直接跳过）
+3. Go 裁剪人形图像并调用 `POST /recognize-body`
+4. Python sidecar 返回归一化 ReID embedding
+5. Go 将 embedding 写入 `detections.body_embedding`
+6. Go 以 cosine similarity + DBSCAN 形成 `body_identities`
+7. 人形身份候选默认只作为辅助身份，不自动映射真实姓名；用户人工绑定后才关联到某个人脸身份
+8. 每次成功写入人形 detection 时，同步生成 JPEG 缩略图并写入 `detections.thumbnail_path`；`body_identities.thumbnail_path` 优先复用首个稳定样本
+
+## 4. API 设计
+
+### 4.1 检索接口
+
+#### GET /api/search/faces
+
+按人脸检索录像片段。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| person_id | int | 是 | 人物 ID |
+| camera_id | int | 否 | 摄像头过滤 |
+| date_from | string | 否 | 开始日期 (YYYY-MM-DD) |
+| date_to | string | 否 | 结束日期 |
+| page | int | 否 | 页码 (默认 1) |
+| page_size | int | 否 | 每页数量 (默认 50) |
+
+响应:
+```json
+{
+  "total": 230,
+  "page": 1,
+  "page_size": 50,
+  "results": [
+    {
+      "id": 1,
+      "video_file_id": 18,
+      "camera_name": "客厅摄像头",
+      "timestamp": "2026-06-07T14:23:15",
+      "video_file": "正常-梅州摄像头1-20251025-231609-1761405369.mp4",
+      "frame_offset_sec": 1395.0,
+      "confidence": 0.94,
+      "thumbnail_url": "/api/thumbnails/det_001.jpg"
+    }
+  ]
+}
+```
+
+#### GET /api/search/bodies
+
+按人形身份候选检索录像片段。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| body_id | int | 否 | 人形身份候选 ID |
+| linked_person_id | int | 否 | 已关联的人脸身份过滤 |
+| camera_id | int | 否 | 摄像头过滤 |
+| date_from | string | 否 | 开始日期 (YYYY-MM-DD) |
+| date_to | string | 否 | 结束日期 |
+| page | int | 否 | 页码 (默认 1) |
+| page_size | int | 否 | 每页数量 (默认 50) |
+
+响应结构与 `/api/search/faces` 保持一致，但额外返回：
+
+- `identity_type = "body"`
+- `identity_label`
+- `linked_face_person_id` / `linked_face_label`
+
+#### GET /api/videos/{id}/stream
+
+按 `video_file_id` 返回真实录像文件流，供录像检索页和后续事件回放页面直接播放。
+
+- 必须支持浏览器 `Range` 请求，确保拖动、快进和 `currentTime` 跳转正常工作
+- 文件不存在、不可读或数据库无该记录时，返回明确错误码和真实错误信息
+- 前端播放器在拿到元数据后，根据检索结果中的 `frame_offset_sec` 跳转到目标时间点，而不是伪造本地进度条
+
+#### GET /api/search/persons
+
+按时间段查询出现过的人物。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| camera_id | int | 否 | 摄像头过滤 |
+| date_from | string | 否 | 开始日期 |
+| date_to | string | 否 | 结束日期 |
+| category | string | 否 | child/family/stranger |
+
+响应:
+```json
+{
+  "results": [
+    {
+      "person_id": 1,
+      "label": "孩子A",
+      "category": "child",
+      "appearances": 45,
+      "first_seen": "2026-06-07T08:15:00",
+      "last_seen": "2026-06-07T18:30:00",
+      "thumbnail_url": "/api/thumbnails/person_001.jpg"
+    }
+  ]
+}
+```
+
+#### GET /api/search/events
+
+按事件类型检索风险片段。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| event_type | string | 否 | danger_zone/climbing/fall/still/child_alone/stranger_near_child |
+| camera_id | int | 否 | 摄像头过滤 |
+| severity | string | 否 | low/medium/high |
+| date_from | string | 否 | 开始日期 |
+| date_to | string | 否 | 结束日期 |
+| reviewed | bool | 否 | 是否已查看 |
+
+### 4.2 摘要接口
+
+#### GET /api/summaries
+
+获取每日摘要列表。
+
+- `content` 为结构化摘要 JSON；前端必须解析并渲染为统计图和摘要信息，不能直接输出原始 JSON 文本
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| date | string | 否 | 日期 (默认今天) |
+| camera_id | int | 否 | 摄像头过滤 |
+
+#### POST /api/summaries/generate
+
+手动触发摘要生成。
+
+```json
+{
+  "date_from": "2026-06-01",
+  "date_to": "2026-06-07",
+  "camera_ids": [1, 2]
+}
+```
+
+### 4.3 人物管理接口
+
+#### GET /api/persons
+
+人物列表。
+
+#### PUT /api/persons/{id}
+
+更新人物标签和分类。
+
+#### POST /api/persons/merge
+
+合并多个人物为同一人。
+
+```json
+{
+  "person_ids": [3, 7, 12],
+  "target_label": "访客-张"
+}
+```
+
+#### GET /api/persons/{id}/faces
+
+查看某个人物的所有人脸样本。
+
+### 4.4 设置接口
+
+#### GET /api/settings
+
+获取当前配置。
+
+#### PUT /api/settings
+
+更新配置（抽帧频率、摘要时间、危险区域、多录像目录、实时监听开关等）。
+
+#### POST /api/system/validate-path
+
+校验录像目录绝对路径是否存在、是否为目录、是否可读。
+
+### 4.5 系统接口
+
+#### GET /api/system/status
+
+系统状态：分析队列长度、推理后端状态、已分析录像数、最近错误。
+
+- 返回值应同时包含 `total_person_detections`、`total_pose_detections`、`completed_tasks`
+- 返回值应额外包含真实 `cpu_utilization`；GPU 指标仅在运行时可探测时返回真实值，否则通过 `gpu_stats_available=false` 与说明文案明确告知不可用
+- 用于前端区分：
+  - 尚未开始分析
+  - 已完成人形/姿态分析但人脸链路为 0
+  - 已产出可聚类人物数据
+
+#### GET /api/system/cameras
+
+摄像头列表及分析状态。摄像头从 `@TimeLapse/` 目录自动发现，存入 SQLite。
+
+#### POST /api/system/rescan
+
+触发录像目录重新扫描，支持按 `root_ids`、`camera_ids`、`dates` 过滤历史补扫描。
+
+#### GET /api/system/scan-candidates
+
+返回已配置录像目录下识别出的摄像头和可补扫描日期列表。
+
+#### POST /api/system/watch/start
+
+启动目录监听实时扫描。
+
+#### POST /api/system/watch/stop
+
+停止目录监听实时扫描。
+
+#### GET /api/system/watch/status
+
+返回目录监听状态、已监听目录、最近事件和最近错误。
+
+#### GET /api/tasks
+
+返回分析任务列表，支持按 `camera_id`、`status`、`limit` 过滤，用于任务管理页与真实 E2E 轮询补扫描结果。
+
+#### GET /api/system/inference-status
+
+Python sidecar 推理服务状态：是否在线、GPU/Metal 可用性、模型加载状态。
+返回值中的 `models` 需要至少包含 `person_detector`、`pose_estimator`、`face_detector`、`face_recognizer` 的 `ready/gpu/mode/device/provider/error`；Go 主进程只在四个模型都满足 GPU-only 条件时才允许创建或执行分析任务。
+
+#### POST /api/events/{id}/review
+
+更新事件的 `reviewed` 状态，供仪表盘和事件详情页持久化“已查看”交互。
+
+## 5. 分析流水线 (Pipeline)
+
+### 5.1 主流程
+
+```
+录像文件发现 → 抽帧 → Python Sidecar 推理 → 危险动作判定 → 索引写入
+```
+
+### 5.2 各阶段详细设计
+
+#### 阶段 1: 录像文件发现
+
+1. Scanner Worker 扫描 1 个或多个已配置录像目录
+2. 每个录像目录下的一级子目录视为一个摄像头
+3. 对每个摄像头目录，递归扫描 `YYYYMMDDAM/` 和 `YYYYMMDDPP/` 下的 .mp4 文件
+4. 从文件名解析时间信息：`{摄像头名}-{YYYYMMDD}-{HHMMSS}-{random_id}.mp4`
+   - 提取 YYYYMMDD 为日期，HHMMSS 为开始时间
+   - 回退方案：读取文件修改时间作为近似
+5. 对比 `video_files` 表，新文件插入为 `pending`
+6. 忽略 `@SSRECMETA` 目录
+7. 如开启实时扫描，则通过目录监听捕获新日期目录和新录像文件，待文件大小稳定后再入库并创建分析任务
+
+#### 阶段 2: 抽帧 (FFmpeg Worker)
+
+```bash
+ffmpeg -hwaccel videotoolbox \
+  -i <input> \
+  -vf "fps=1,scale=1280:720" \
+  -f image2pipe -vcodec mjpeg -
+```
+
+- 使用 VideoToolbox 硬件解码（macOS 原生）
+- 每秒 1 帧（可配置）
+- Go 通过 `os/exec` 启动 ffmpeg 子进程，stdout 通过 `io.Pipe` 传递 JPEG 帧到 Vision Worker
+- 记录当前偏移量，支持断点续传
+
+#### 阶段 3: Python Sidecar 推理
+
+Vision Worker 将 JPEG 帧发送到 Python sidecar：
+
+1. **人形检测**: `model.predict(frame, conf=0.5)` → YOLOv8n 输出 bbox 列表
+2. **人脸检测**: onnxruntime-silicon 运行 SCRFD → 人脸边界框 + 5 点关键点
+   - 先做全帧检测，再对每个人形框的头肩 ROI 做二次补检
+   - ROI 补检时可对裁剪区域进行放大，优先提升远景小人脸召回
+   - 全帧与 ROI 检测结果通过 IoU 去重后合并，统一映射回原始帧坐标
+3. **人脸识别**: 裁剪人脸 → onnxruntime-silicon 运行 ArcFace → 512 维特征向量
+4. **姿态估计**: `model.predict(frame, conf=0.5)` → YOLOv8n-pose → 17 关键点
+
+Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
+
+身份出现片段聚合：
+
+- `detections` 保留帧级原始记录，供调试、展开明细和重新聚合使用
+- Analyzer 每个视频分析完成后重建该视频的 `identity_appearances`，按 `face/person_id/video_file_id` 与 `body/body_identity_id/video_file_id` 聚合
+- 默认连续缺口阈值为 `10s`；相邻同身份检测间隔 `<=10s` 合并，`>10s` 拆成新的出现片段
+- appearance 记录保存 `start_time/end_time/start_offset_sec/end_offset_sec/duration_sec/detection_count/best_detection_id/confidence/thumbnail_path`
+- `persons.face_count` 与 `body_identities.appearance_count` 由 appearance 数回写，不再按帧级 detection 递增
+- 录像检索默认返回 appearance 级结果，点击播放跳转到 `start_offset_sec`
+- 前端播放器消费 `start_offset_sec/end_offset_sec/duration_sec`：默认 seek 到 `start_offset_sec`，并在进度条上叠加命中区间高亮，帮助用户理解该人脸/人形在整段录像中的真实持续范围
+
+远景人脸召回补充约束：
+
+- SCRFD 预处理的缩放比例、padding 后输入尺寸必须显式保留，并在后处理阶段准确反算到原始帧坐标
+- SCRFD 输入必须保持 insightface 语义：BGR 解码帧转 RGB，按 `(pixel - 127.5) / 128.0` 归一化，不能用简单 `/255.0` 替代
+- SCRFD CoreML 输出可能是无 batch 维的 `(N, C)`，后处理必须同时兼容 `(1, N, C)` 与 `(N, C)`
+- SCRFD bbox/keypoint distance 输出必须先乘对应 stride；anchor 数量按输出行数推断，兼容 `det_500m` 每网格 2 个 anchor
+- 不允许直接用原始帧尺寸生成 anchor 后解码 640 输入上的输出，这会导致远景人脸框位置和尺寸失真
+- ROI 补检默认只覆盖人形上半身，避免对整个人形区域无差别放大造成误检激增
+- ROI 补检至少保留两类搜索窗：`head_focus` 与 `upper_body`，并允许对 ROI 使用低于全帧的检测阈值，以提升远景小人脸召回
+- 若全帧和 ROI 同时命中同一张脸，保留置信度更高的一条检测记录
+- 每次成功写入人脸 detection 时，同步生成 JPEG 裁脸缩略图并写入 `detections.thumbnail_path`；`persons.thumbnail_path` 在为空时由首个有效裁脸回填
+
+#### 阶段 4: 危险动作规则引擎
+
+在 Go 端运行规则引擎（与推理平台无关）：
+
+1. **危险区域进入**: 儿童人脸匹配 child 类别 + 人形中心点落在用户定义的多边形内
+2. **攀爬**: 肩部关键点 Y 坐标 < 画面 30% 高度 + 持续 > 3 秒
+3. **跌倒/躺倒**: 人形宽高比 > 1.5 或 < 0.4 + 髋部关键点 Y > 画面 80% + 持续 > 5 秒
+4. **长时间静止**: 连续 N 帧人形中心点移动 < 阈值 + 持续 > 30 秒
+5. **孩子独自出现**: 画面中仅检测到 child 类别人物，无 family 类别
+6. **陌生人靠近孩子**: child 人脸边界框与 stranger 人脸边界框中心距离 < 画面宽度的 15%
+
+### 5.3 人脸聚类策略
+
+- 每天对新出现的 unknown 人物运行一次聚类
+- 人脸算法: 余弦相似度 + DBSCAN，Go 中实现；参数来自系统设置：`face_confidence` 默认 0.65、`face_min_cluster_samples` 默认 5、`face_cluster_distance_threshold` 默认 0.42
+- 人形算法: 基于 `detections.body_embedding` 的余弦相似度 + DBSCAN，Go 中实现；参数来自系统设置：`body_confidence` 默认 0.45、`body_min_cluster_samples` 默认 4、`body_cluster_distance_threshold` 默认 0.28
+- 人形与人脸一样，按视频完成后统一重聚类，不再只依赖逐帧在线匹配；设置调整后需要重新识别或对目标视频重新聚类
+- Analyzer 对每条 face detection 保存 `face_embedding`，不再逐帧立即创建 person；视频分析完成后按阈值聚类，满足最少样本数才生成或匹配 person，并回填 `detections.person_id`
+- 修改人脸识别设置后，旧的无 `face_embedding` 数据需要重新识别；已有 embedding 的数据可重新聚合
+- 聚类后自动合并同簇人物
+- 用户可手动拆分/合并
+
+## 6. 目录结构
+
+```
+aicam/
+├── go.mod
+├── go.sum
+├── main.go                        # 程序入口
+├── config.yaml                    # 主配置文件
+├── README.md
+├── TODO.md
+├── AGENTS.md
+├── api_integration_test.go        # API 集成测试
+├── docs/
+│   ├── prd.md
+│   ├── technical-design.md
+│   └── test-cases.md
+├── pyserver/                      # Python 推理服务
+│   ├── server.py                  # HTTP 推理服务入口
+│   ├── requirements.txt           # Python 依赖
+│   ├── models/                    # 模型定义
+│   │   ├── detector.py            # YOLO 人形检测包装
+│   │   ├── face_detector.py       # SCRFD 人脸检测
+│   │   ├── face_recognizer.py     # ArcFace 人脸识别
+│   │   └── pose_estimator.py      # YOLOv8-pose 姿态估计
+│   └── venv/                      # Python 虚拟环境（gitignored）
+├── internal/
+│   ├── api/                       # HTTP 接口层
+│   │   ├── router.go              # 路由注册
+│   │   ├── search.go              # 检索接口
+│   │   ├── summaries.go           # 摘要接口
+│   │   ├── persons.go             # 人物管理接口
+│   │   ├── settings.go            # 设置接口
+│   │   ├── system.go              # 系统状态接口
+│   │   └── middleware.go          # 中间件（日志、密码认证）
+│   ├── sidecar/                   # Python sidecar 通信
+│   │   └── client.go              # HTTP/stdio 客户端
+│   ├── db/                        # 数据访问层
+│   │   ├── sqlite.go              # SQLite 连接管理
+│   │   ├── migrations.go          # 数据库迁移
+│   │   ├── models.go              # 数据模型定义
+│   │   ├── cameras.go             # 摄像头 CRUD
+│   │   ├── videos.go              # 录像文件 CRUD
+│   │   ├── persons.go             # 人物 CRUD
+│   │   ├── detections.go          # 检测结果 CRUD
+│   │   ├── events.go              # 事件 CRUD
+│   │   ├── summaries.go           # 摘要 CRUD
+│   │   └── tasks.go               # 任务队列 CRUD
+│   ├── workers/                   # Worker 协程
+│   │   ├── scanner.go             # 录像目录扫描
+│   │   ├── ffmpeg.go              # 抽帧服务
+│   │   ├── vision.go              # 推理编排
+│   │   ├── summary.go             # 摘要生成
+│   │   └── scheduler.go           # 任务调度
+│   ├── engine/                    # 规则引擎（纯 Go）
+│   │   ├── cluster.go             # 人脸聚类
+│   │   └── rules.go               # 危险动作规则引擎
+│   ├── config/                    # 配置管理
+│   │   └── config.go              # YAML 配置加载
+│   └── adapter/                   # 外部适配器
+│       └── ss_api.go              # SurveillanceStation API 适配器（预留）
+├── web/                           # React 前端
+│   ├── package.json
+│   ├── vite.config.ts
+│   ├── index.html
+│   ├── src/
+│   │   ├── App.tsx
+│   │   ├── main.tsx
+│   │   ├── pages/
+│   │   │   ├── Dashboard.tsx      # 仪表盘
+│   │   │   ├── Search.tsx         # 检索页面
+│   │   │   ├── Summary.tsx        # 摘要页面
+│   │   │   ├── Persons.tsx        # 人物管理
+│   │   │   ├── Tasks.tsx          # 任务管理
+│   │   │   └── Settings.tsx       # 设置页面
+│   │   ├── components/
+│   │   │   ├── Layout.tsx         # 页面布局
+│   │   │   ├── VideoPlayer.tsx    # 录像播放器
+│   │   │   ├── EventCard.tsx      # 事件卡片
+│   │   │   └── DangerZoneEditor.tsx # 危险区域编辑器
+│   │   └── lib/
+│   │       ├── api.ts             # API 客户端
+│   │       ├── types.ts           # TypeScript 类型
+│   │       └── mockData.ts        # 开发用 mock 数据
+│   ├── e2e/                       # E2E 测试
+│   └── dist/                      # 构建产物（gitignored，go:embed 使用）
+├── data/                          # 运行时数据
+│   ├── db/
+│   │   └── index.db               # SQLite 数据库
+│   ├── thumbnails/                # 检测缩略图
+│   └── snapshots/                 # 事件截图
+└── scripts/
+    ├── setup.sh                   # 首次环境安装脚本
+    └── build.sh                   # 构建脚本
+```
+
+## 7. Python Sidecar 通信协议
+
+### 7.1 HTTP API
+
+Python sidecar 监听 `127.0.0.1:9090`，提供以下端点：
+
+#### POST /detect
+
+输入：JPEG 帧 bytes（binary）
+输出：人形检测、人脸检测、姿态估计结果
+
+```json
+{
+  "persons": [
+    {"bbox": [x1,y1,x2,y2], "confidence": 0.92}
+  ],
+  "faces": [
+    {"bbox": [x1,y1,x2,y2], "keypoints": [[x,y],...], "confidence": 0.95}
+  ],
+  "poses": [
+    {"keypoints": [[x,y,conf],...], "confidence": 0.88}
+  ]
+}
+```
+
+#### POST /recognize
+
+输入：人脸裁剪图像 JPEG bytes（binary）
+输出：512 维特征向量
+
+```json
+{
+  "embedding": [0.123, -0.456, ..., 0.789]
+}
+```
+
+#### POST /batch-detect
+
+输入：多帧批量
+输出：批量检测结果
+
+```json
+{
+  "frames": [
+    {"frame_id": 0, "persons": [...], "faces": [...], "poses": [...]},
+    {"frame_id": 1, "persons": [...], "faces": [...], "poses": [...]}
+  ]
+}
+```
+
+### 7.2 错误处理
+
+- sidecar 返回 HTTP 500 + 错误描述
+- Go 端重试 3 次后放弃，标记失败帧
+- sidecar 进程崩溃时 Go 自动重启
+
+## 8. 配置
+
+### 8.1 默认配置
+
+```yaml
+surveillance:
+  video_root: /Users/ted/mnt/disk_for_cam/@TimeLapse
+  file_extensions: [.mp4]
+
+analysis:
+  fps: 1
+  detection_confidence: 0.5
+  face_confidence: 0.6
+  max_workers: 2
+
+summary:
+  schedule_time: "08:00"
+  lookback_days: 1
+
+cameras: []
+
+web:
+  host: "127.0.0.1"
+  port: 8080
+
+storage:
+  db_path: data/db/index.db
+  thumbnail_dir: data/thumbnails
+  snapshot_dir: data/snapshots
+  retention_days: 90
+
+sidecar:
+  host: "127.0.0.1"
+  port: 9090
+  python: "python3"
+  venv_path: "pyserver/venv"
+  auto_install: true
+  startup_timeout_sec: 30
+  max_restarts: 3
+```
+
+## 9. 部署方案
+
+### 9.1 Mac M5 直接运行
+
+```bash
+# 0. 前提条件
+brew install ffmpeg   # VideoToolbox 硬件解码
+python3.11 -m venv pyserver/venv   # 或由 Go 自动创建
+
+# 1. 构建 Go 二进制
+go build -o aicam .
+
+# 2. 运行（自动启动 Python sidecar）
+./aicam
+
+# 3. 前端开发模式（可选）
+cd web && npm run dev
+```
+
+### 9.2 Docker 部署（后续版本）
+
+```yaml
+version: '3.8'
+services:
+  aicam:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./data:/app/data
+      - /Users/ted/mnt/disk_for_cam/@TimeLapse:/surveillance:ro
+```
+
+### 9.3 手动触发扫描
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/system/rescan
+```
+
+## 10. Mac M5 推理性能估算
+
+### 10.1 Apple Silicon 推理能力
+
+| 模型 | 输入尺寸 | 单帧推理时间 | 推理后端 |
+|------|----------|-------------|---------|
+| YOLOv8n (检测) | 640x640 | ~10-15ms | CoreML / ANE |
+| SCRFD (人脸) | 640x640 | ~8-12ms | onnxruntime-silicon (CoreML) |
+| ArcFace (识别) | 112x112 | ~3-5ms | onnxruntime-silicon (CoreML) |
+| YOLOv8n-pose | 640x640 | ~12-18ms | CoreML / ANE |
+| **合计 (串行)** | - | **~35-50ms/帧** | |
+
+### 10.2 单路摄像头分析吞吐
+
+- 每秒 1 帧，每帧推理 ~40ms → 1 秒录像分析耗时 ~40ms
+- 理论加速比: ~25x（1 小时录像约 2-3 分钟分析完成）
+- 4 路摄像头 24 小时录像: 约 10-15 分钟分析时间（串行）
+
+### 10.3 存储估算
+
+- 数据库: 1 路摄像头 30 天，约 2.6M 帧，约 200MB
+- 缩略图: 每张 ~10KB JPEG，约 26GB（可配置保留策略压缩）
+- 建议: 缩略图保留 30 天，事件截图保留 90 天
+
+## 11. 风险与缓解
+
+| 风险 | 影响 | 概率 | 缓解措施 |
+|------|------|------|----------|
+| Python sidecar 进程异常退出 | 高 | 低 | Go 自动重启机制，最多 3 次 |
+| onnxruntime-silicon CoreML 兼容性 | 高 | 低 | 进入 GPU-only 阻塞状态，拒绝分析任务并暴露明确错误 |
+| qt5 incompatibility: ultralytics 不需要 GUI | 低 | 低 | 设置 YOLO_VERBOSE=0，禁用 GUI |
+| macOS 文件系统权限 | 中 | 低 | 配置文档明确读写路径 |
+| Sidecar 通信延迟 | 中 | 低 | 支持 Unix Domain Socket 降低延迟 |
+| 人脸识别准确率不足 | 中 | 低 | 允许用户手动标注纠正，反馈到聚类 |
+| 危险动作误报过多 | 中 | 高 | 可调节阈值，用户标记误报反馈 |
+| NAS 移植时 CUDA 替代 CoreML | 高 | 中 | sidecar 层抽象推理后端，切换后端不影响 Go 逻辑 |
+
+## 12. 开发环境
+
+### 12.1 前置依赖
+
+```bash
+# macOS 前提
+xcode-select --install  # 包含 Metal 框架
+brew install ffmpeg
+brew install go
+
+# Python 虚拟环境（推荐 Python 3.11）
+python3.11 -m venv pyserver/venv
+source pyserver/venv/bin/activate
+pip install -r pyserver/requirements.txt
+```
+
+### 12.2 Go 依赖清单
+
+```
+module github.com/user/aicam
+
+go 1.21
+
+require (
+    github.com/go-chi/chi/v5     # 轻量 HTTP router
+    gopkg.in/yaml.v3              # YAML 配置解析
+    modernc.org/sqlite            # 纯 Go SQLite 驱动
+)
+```
+
+### 12.3 本地开发
+
+```bash
+# 启动 Python sidecar（开发模式）
+cd pyserver && source venv/bin/activate && python server.py
+
+# Go 后端
+go run . -config config.yaml
+
+# React 前端（开发模式）
+cd web && npm run dev
+```
+
+### 12.4 构建产物
+
+```
+$ go build -o aicam .
+$ ls -lh aicam
+-rwxr-xr-x 1 ted staff 15M Jun  9 12:00 aicam
+```
+
+## 13. 后续版本规划
+
+| 版本 | 内容 |
+|------|------|
+| v1.0 | 完整测试 + Docker 容器化部署 |
+| v1.1 | 实时 RTSP 流分析 + 实时报警 |
+| v1.2 | 移动端适配 Web UI |
+| v1.3 | 多 NAS 节点分布式分析 |
+| v2.0 | 接入本地 LLM 做自然语言视频问答 |

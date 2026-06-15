@@ -1,0 +1,471 @@
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, CalendarDays, FileText, RefreshCw, Users, UserRound, Activity } from "lucide-react";
+import { getCameras, getSummaries } from "../lib/api";
+
+type SummaryRecord = {
+  id: number;
+  date: string;
+  cameraId?: number | null;
+  generatedAt: string;
+  content: {
+    status: "ready" | "empty";
+    statusMessage: string;
+    persons: Array<{
+      label: string;
+      category: string;
+      appearances: number;
+      timeRanges: string[];
+    }>;
+    faceAppearanceCount: number;
+    bodyAppearanceCount: number;
+    eventCount: number;
+    eventTypeCounts: Record<string, number>;
+    activityCount: number;
+    activityPercent: number;
+  };
+};
+
+const EVENT_LABELS: Record<string, string> = {
+  danger_zone: "危险区域进入",
+  climbing: "攀爬",
+  fall: "跌倒/躺倒",
+  still: "长时间静止",
+  child_alone: "孩子独自出现",
+  stranger_near_child: "陌生人靠近孩子",
+};
+
+function formatPercent(value: number) {
+  return `${Number(value || 0).toFixed(1)}%`;
+}
+
+function formatCategory(category: string) {
+  switch (category) {
+    case "child":
+      return "孩子";
+    case "family":
+      return "家人";
+    case "stranger":
+      return "陌生人";
+    default:
+      return "未知";
+  }
+}
+
+export default function SummaryPage() {
+  const [selectedDate, setSelectedDate] = useState(
+    new Date().toISOString().slice(0, 10),
+  );
+  const [summaries, setSummaries] = useState<SummaryRecord[]>([]);
+  const [cameras, setCameras] = useState<any[]>([]);
+
+  async function load() {
+    const [nextSummaries, nextCameras] = await Promise.all([
+      getSummaries(selectedDate).catch(() => []),
+      getCameras().catch(() => []),
+    ]);
+    setSummaries(Array.isArray(nextSummaries) ? nextSummaries : []);
+    setCameras(Array.isArray(nextCameras) ? nextCameras : []);
+  }
+
+  useEffect(() => {
+    void Promise.all([
+      getSummaries(selectedDate).catch(() => []),
+      getCameras().catch(() => []),
+    ]).then(([nextSummaries, nextCameras]) => {
+      setSummaries(Array.isArray(nextSummaries) ? nextSummaries : []);
+      setCameras(Array.isArray(nextCameras) ? nextCameras : []);
+    });
+  }, [selectedDate]);
+
+  const cameraNameMap = useMemo(
+    () =>
+      new Map<number, string>(
+        cameras.map((camera: any) => [Number(camera.id), String(camera.name)]),
+      ),
+    [cameras],
+  );
+
+  return (
+    <div>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginBottom: 16,
+        }}
+      >
+        <div>
+          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>每日摘要</h2>
+          <p
+            style={{
+              fontSize: 13,
+              color: "var(--text-muted)",
+              margin: "4px 0 0",
+            }}
+          >
+            按日期查看真实摘要记录与识别统计
+          </p>
+        </div>
+        <button onClick={() => void load()} style={actionBtn}>
+          <RefreshCw size={14} /> 刷新
+        </button>
+      </div>
+
+      <div style={panelStyle}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 16,
+          }}
+        >
+          <CalendarDays size={16} color="var(--accent-blue)" />
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => setSelectedDate(e.target.value)}
+            style={inputStyle}
+          />
+        </div>
+
+        {summaries.length > 0 ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {summaries.map((summary) => {
+              const stats = [
+                {
+                  label: "人脸出现",
+                  value: summary.content.faceAppearanceCount,
+                  icon: Users,
+                  color: "var(--accent-blue)",
+                },
+                {
+                  label: "人形出现",
+                  value: summary.content.bodyAppearanceCount,
+                  icon: UserRound,
+                  color: "#34d399",
+                },
+                {
+                  label: "危险事件",
+                  value: summary.content.eventCount,
+                  icon: AlertTriangle,
+                  color: "#f59e0b",
+                },
+                {
+                  label: "活动帧数",
+                  value: summary.content.activityCount,
+                  icon: Activity,
+                  color: "#a78bfa",
+                },
+              ];
+              const maxStat = Math.max(...stats.map((item) => item.value), 1);
+              const cameraName =
+                summary.cameraId != null
+                  ? cameraNameMap.get(Number(summary.cameraId)) ||
+                    `camera_id ${summary.cameraId}`
+                  : "全局摘要";
+
+              return (
+                <div key={summary.id} style={summaryCard}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 15, fontWeight: 600 }}>
+                        {cameraName}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: "var(--text-muted)",
+                          marginTop: 4,
+                        }}
+                      >
+                        {summary.date} ·{" "}
+                        {summary.content.status === "empty"
+                          ? "已分析但无命中"
+                          : "已生成真实摘要"}
+                      </div>
+                    </div>
+                    <div style={statusBadge(summary.content.status)}>
+                      {summary.content.status === "empty" ? "空摘要" : "完成"}
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                      gap: 12,
+                      marginBottom: 14,
+                      alignItems: "end",
+                    }}
+                  >
+                    {stats.map((item) => {
+                      const Icon = item.icon;
+                      const height = `${Math.max(
+                        12,
+                        (item.value / maxStat) * 84,
+                      )}px`;
+                      return (
+                        <div
+                          key={item.label}
+                          style={{
+                            background: "var(--bg-tertiary)",
+                            border: "1px solid var(--border-color)",
+                            borderRadius: 8,
+                            padding: 10,
+                            minHeight: 142,
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "flex-end",
+                            gap: 8,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: "100%",
+                              height,
+                              borderRadius: "6px 6px 0 0",
+                              background: `linear-gradient(to top, ${item.color}, rgba(255,255,255,0.08))`,
+                            }}
+                          />
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              fontSize: 11,
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            <Icon size={13} color={item.color} />
+                            {item.label}
+                          </div>
+                          <div style={{ fontSize: 18, fontWeight: 600 }}>
+                            {item.value}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1.4fr 1fr",
+                      gap: 14,
+                    }}
+                  >
+                    <div style={contentBlockStyle}>
+                      <div style={sectionTitle}>摘要说明</div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: "var(--text-secondary)",
+                          lineHeight: 1.8,
+                        }}
+                      >
+                        <div>{summary.content.statusMessage}</div>
+                        <div>活动占比：{formatPercent(summary.content.activityPercent)}</div>
+                        <div>生成人脸身份：{summary.content.persons.length} 个</div>
+                      </div>
+                    </div>
+
+                    <div style={contentBlockStyle}>
+                      <div style={sectionTitle}>风险事件分布</div>
+                      {Object.keys(summary.content.eventTypeCounts).length > 0 ? (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 6,
+                            fontSize: 12,
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {Object.entries(summary.content.eventTypeCounts).map(
+                            ([eventType, count]) => (
+                              <div
+                                key={eventType}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: 12,
+                                }}
+                              >
+                                <span>
+                                  {EVENT_LABELS[eventType] || eventType}
+                                </span>
+                                <span style={{ color: "var(--text-primary)" }}>
+                                  {count}
+                                </span>
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      ) : (
+                        <div style={emptyTextStyle}>当日没有风险事件命中</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ ...contentBlockStyle, marginTop: 14 }}>
+                    <div style={sectionTitle}>人脸身份摘要</div>
+                    {summary.content.persons.length > 0 ? (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                          gap: 10,
+                        }}
+                      >
+                        {summary.content.persons.map((person) => (
+                          <div
+                            key={`${summary.id}-${person.label}`}
+                            style={{
+                              borderRadius: 8,
+                              border: "1px solid var(--border-color)",
+                              background: "rgba(255,255,255,0.02)",
+                              padding: 10,
+                            }}
+                          >
+                            <div style={{ fontSize: 13, fontWeight: 600 }}>
+                              {person.label}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: "var(--text-muted)",
+                                marginTop: 4,
+                              }}
+                            >
+                              {formatCategory(person.category)} · 出现{" "}
+                              {person.appearances} 次
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: "var(--text-secondary)",
+                                marginTop: 8,
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 4,
+                              }}
+                            >
+                              {person.timeRanges.length > 0 ? (
+                                person.timeRanges.slice(0, 4).map((range) => (
+                                  <span key={range}>{range}</span>
+                                ))
+                              ) : (
+                                <span>暂无可用时间段</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={emptyTextStyle}>当日没有生成人脸身份摘要</div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            style={{
+              fontSize: 12,
+              color: "var(--text-muted)",
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <FileText size={14} /> 当前日期暂无摘要记录，可能尚未生成或当天没有可分析录像
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const panelStyle: React.CSSProperties = {
+  background: "var(--bg-secondary)",
+  borderRadius: 10,
+  border: "1px solid var(--border-color)",
+  padding: 16,
+};
+
+const summaryCard: React.CSSProperties = {
+  padding: "14px 16px",
+  borderRadius: 10,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-tertiary)",
+};
+
+const contentBlockStyle: React.CSSProperties = {
+  padding: "12px 14px",
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "rgba(255,255,255,0.02)",
+};
+
+const sectionTitle: React.CSSProperties = {
+  fontSize: 13,
+  fontWeight: 600,
+  marginBottom: 8,
+};
+
+const emptyTextStyle: React.CSSProperties = {
+  fontSize: 12,
+  color: "var(--text-muted)",
+};
+
+const actionBtn: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 6,
+  padding: "8px 12px",
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "transparent",
+  color: "var(--text-secondary)",
+  cursor: "pointer",
+  fontSize: 12,
+};
+
+const inputStyle: React.CSSProperties = {
+  padding: "8px 10px",
+  borderRadius: 6,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-tertiary)",
+  color: "var(--text-primary)",
+  fontSize: 12,
+};
+
+function statusBadge(status: "ready" | "empty"): React.CSSProperties {
+  return {
+    padding: "4px 8px",
+    borderRadius: 999,
+    fontSize: 11,
+    fontWeight: 600,
+    color: status === "empty" ? "#fbbf24" : "#34d399",
+    background:
+      status === "empty"
+        ? "rgba(251,191,36,0.12)"
+        : "rgba(52,211,153,0.12)",
+    border:
+      status === "empty"
+        ? "1px solid rgba(251,191,36,0.25)"
+        : "1px solid rgba(52,211,153,0.25)",
+  };
+}

@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import AppearanceTrend from "./AppearanceTrend";
+
+describe("AppearanceTrend", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders seven day slots even when there is only one data point", () => {
+    render(
+      <AppearanceTrend
+        data={[{ date: new Date().toISOString().slice(0, 10), appearances: 1 }]}
+        color="var(--accent-blue)"
+        emptyText="近 7 天无出现记录"
+      />,
+    );
+
+    const labels = screen.getAllByText(/\d{2}\/\d{2}/);
+    expect(labels).toHaveLength(7);
+  });
+
+  it("shows explicit empty state when no data exists", () => {
+    render(
+      <AppearanceTrend
+        data={[]}
+        color="var(--accent-blue)"
+        emptyText="近 7 天无出现记录"
+      />,
+    );
+
+    expect(screen.getByText("近 7 天无出现记录")).toBeTruthy();
+  });
+});

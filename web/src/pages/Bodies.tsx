@@ -1,0 +1,384 @@
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  Check,
+  Link2,
+  Merge,
+  Pencil,
+  Search,
+  PersonStanding,
+  Unlink2,
+  Video,
+} from "lucide-react";
+import {
+  getBodies,
+  getBodyChart,
+  getPersons,
+  linkBodyToFace,
+  mergeBodies,
+  unlinkBodyFromFace,
+  updateBody,
+  toThumbnailUrl,
+} from "../lib/api";
+import AppearanceTrend from "../components/AppearanceTrend";
+
+const categoryOptions = [
+  { value: "child", label: "孩子" },
+  { value: "family", label: "家人" },
+  { value: "stranger", label: "陌生人" },
+  { value: "unknown", label: "未分类" },
+];
+
+function BodyChart({ bodyId }: { bodyId: number }) {
+  const [data, setData] = useState<any[]>([]);
+  useEffect(() => {
+    getBodyChart(bodyId)
+      .then(setData)
+      .catch(() => setData([]));
+  }, [bodyId]);
+  return (
+    <AppearanceTrend
+      data={data}
+      color="var(--accent-green)"
+      emptyText="近 7 天无出现记录"
+    />
+  );
+}
+
+export default function BodiesPage() {
+  const navigate = useNavigate();
+  const [bodies, setBodies] = useState<any[]>([]);
+  const [persons, setPersons] = useState<any[]>([]);
+  const [query, setQuery] = useState("");
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [savingId, setSavingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function load() {
+    const [bodyData, personData] = await Promise.all([
+      getBodies().catch(() => []),
+      getPersons().catch(() => []),
+    ]);
+    setBodies(Array.isArray(bodyData) ? bodyData : []);
+    setPersons(Array.isArray(personData) ? personData : []);
+  }
+
+  async function saveBody(
+    body: any,
+    next: { label?: string; category?: string },
+  ) {
+    setSavingId(body.id);
+    try {
+      await updateBody(body.id, {
+        label: next.label ?? body.label,
+        category: next.category ?? body.category,
+      });
+      await load();
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function handleMerge() {
+    if (selectedIds.length < 2) return;
+    const target = bodies.find((item) => item.id === selectedIds[0]);
+    await mergeBodies({
+      bodyIds: selectedIds,
+      targetLabel: target?.label || "",
+    });
+    setSelectedIds([]);
+    await load();
+  }
+
+  function openSearch(bodyId: number) {
+    navigate(`/search?mode=body&body_id=${bodyId}`);
+  }
+
+  const filtered = bodies.filter((item) =>
+    item.label.toLowerCase().includes(query.toLowerCase()),
+  );
+
+  return (
+    <div>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginBottom: 16,
+        }}
+      >
+        <div>
+          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>人形管理</h2>
+          <p
+            style={{
+              fontSize: 13,
+              color: "var(--text-muted)",
+              margin: "4px 0 0",
+            }}
+          >
+            查看人形候选身份、人工打标并关联到人脸身份
+          </p>
+        </div>
+        {selectedIds.length >= 2 && (
+          <button onClick={() => void handleMerge()} style={actionBtn}>
+            <Merge size={14} /> 合并 {selectedIds.length} 组
+          </button>
+        )}
+      </div>
+
+      <div
+        style={{
+          ...panelStyle,
+          marginBottom: 16,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+        }}
+      >
+        <Search size={14} color="var(--text-muted)" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索人形标签"
+          style={{
+            ...inputStyle,
+            border: "none",
+            background: "transparent",
+            width: "100%",
+          }}
+        />
+      </div>
+
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+          gap: 12,
+        }}
+      >
+        {filtered.length > 0 ? (
+          filtered.map((body) => (
+            <div key={body.id} style={panelStyle}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  justifyContent: "space-between",
+                  marginBottom: 12,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {body.thumbnailPath ? (
+                    <img
+                      src={toThumbnailUrl(body.thumbnailPath)}
+                      alt={body.label}
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 10,
+                        objectFit: "cover",
+                        border: "1px solid var(--border-color)",
+                        background: "#0a0a0a",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 10,
+                        background: "rgba(52,211,153,0.12)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <PersonStanding size={18} color="var(--accent-green)" />
+                    </div>
+                  )}
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>
+                      {body.label}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {body.appearanceCount || 0} 次出现
+                    </div>
+                  </div>
+                </div>
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                    fontSize: 12,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.includes(body.id)}
+                    onChange={(e) =>
+                      setSelectedIds((prev) =>
+                        e.target.checked
+                          ? [...prev, body.id]
+                          : prev.filter((id) => id !== body.id),
+                      )
+                    }
+                  />
+                  选择
+                </label>
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <button onClick={() => openSearch(body.id)} style={actionBtn}>
+                  <Video size={14} /> 查看录像
+                </button>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input
+                    defaultValue={body.label}
+                    onBlur={(e) => {
+                      const nextValue = e.target.value.trim();
+                      if (nextValue && nextValue !== body.label) {
+                        void saveBody(body, { label: nextValue });
+                      }
+                    }}
+                    style={{ ...inputStyle, flex: 1 }}
+                  />
+                  <button style={smallBtn}>
+                    {savingId === body.id ? (
+                      <Check size={12} />
+                    ) : (
+                      <Pencil size={12} />
+                    )}
+                  </button>
+                </div>
+                <select
+                  value={body.category}
+                  onChange={(e) =>
+                    void saveBody(body, { category: e.target.value })
+                  }
+                  style={inputStyle}
+                >
+                  {categoryOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <select
+                    value={body.linkedFacePersonId || ""}
+                    onChange={async (e) => {
+                      const nextId = e.target.value
+                        ? Number(e.target.value)
+                        : 0;
+                      if (nextId) await linkBodyToFace(body.id, nextId);
+                      else await unlinkBodyFromFace(body.id);
+                      await load();
+                    }}
+                    style={{ ...inputStyle, flex: 1 }}
+                  >
+                    <option value="">未关联人脸身份</option>
+                    {persons.map((person: any) => (
+                      <option key={person.id} value={person.id}>
+                        {person.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={async () => {
+                      if (body.linkedFacePersonId) {
+                        await unlinkBodyFromFace(body.id);
+                        await load();
+                      }
+                    }}
+                    style={smallBtn}
+                    title={body.linkedFacePersonId ? "解绑人脸身份" : "未关联"}
+                  >
+                    {body.linkedFacePersonId ? (
+                      <Unlink2 size={12} />
+                    ) : (
+                      <Link2 size={12} />
+                    )}
+                  </button>
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  {body.linkedFaceLabel
+                    ? `已关联到 ${body.linkedFaceLabel}`
+                    : "未关联到人脸身份"}
+                </div>
+              </div>
+
+              <BodyChart bodyId={body.id} />
+            </div>
+          ))
+        ) : (
+          <div style={{ ...panelStyle, color: "var(--text-muted)" }}>
+            <div
+              style={{
+                fontSize: 13,
+                color: "var(--text-primary)",
+                marginBottom: 8,
+              }}
+            >
+              暂无人形候选身份
+            </div>
+            <div style={{ fontSize: 12 }}>
+              当前还没有可展示的人形聚类结果，或本轮分析尚未产出人形 embedding。
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const panelStyle: React.CSSProperties = {
+  background: "var(--bg-secondary)",
+  borderRadius: 10,
+  border: "1px solid var(--border-color)",
+  padding: 16,
+};
+
+const inputStyle: React.CSSProperties = {
+  padding: "8px 10px",
+  borderRadius: 6,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-tertiary)",
+  color: "var(--text-primary)",
+  fontSize: 12,
+};
+
+const actionBtn: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 6,
+  padding: "8px 12px",
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "transparent",
+  color: "var(--text-secondary)",
+  cursor: "pointer",
+  fontSize: 12,
+};
+
+const smallBtn: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 34,
+  borderRadius: 6,
+  border: "1px solid var(--border-color)",
+  background: "transparent",
+  color: "var(--text-secondary)",
+};

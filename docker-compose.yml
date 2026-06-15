@@ -1,0 +1,10 @@
+version: '3.8'
+services:
+  aicam:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/app/data
+      - /Users/ted/mnt/disk_for_cam/@TimeLapse:/surveillance:ro
+    restart: unless-stopped

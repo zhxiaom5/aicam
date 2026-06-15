@@ -1,0 +1,212 @@
+export interface Camera {
+  id: number;
+  name: string;
+  enabled: boolean;
+  status: "online" | "offline" | "analyzing";
+  dangerZones: DangerZone[];
+}
+
+export interface DangerZone {
+  name: string;
+  polygon: [number, number][];
+}
+
+export interface Person {
+  id: number;
+  label: string;
+  category: "child" | "family" | "stranger" | "unknown";
+  thumbnailUrl: string;
+  faceCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  isMerged: boolean;
+}
+
+export interface BodyIdentity {
+  id: number;
+  label: string;
+  category: "child" | "family" | "stranger" | "unknown";
+  thumbnailPath: string;
+  appearanceCount: number;
+  linkedFacePersonId?: number | null;
+  linkedFaceLabel?: string;
+  linkStatus: "unlinked" | "suggested" | "confirmed";
+  isMerged: boolean;
+  createdAt: string;
+}
+
+export interface DetectionResult {
+  id: number;
+  appearanceId?: number;
+  videoFileId?: number;
+  cameraName: string;
+  timestamp: string;
+  startTime?: string;
+  endTime?: string;
+  videoFile?: string;
+  fileName?: string;
+  frameOffsetSec: number;
+  startOffsetSec?: number;
+  endOffsetSec?: number;
+  durationSec?: number;
+  detectionCount?: number;
+  confidence: number;
+  thumbnailUrl: string;
+  personId?: number;
+  personLabel?: string;
+  identityLabel?: string;
+  identityType?: "face" | "body";
+  linkedFacePersonId?: number | null;
+  linkedFaceLabel?: string;
+  status?: string;
+}
+
+export interface VideoFile {
+  id: number;
+  cameraName: string;
+  filePath: string;
+  startTime: string;
+  endTime: string;
+  durationSec: number;
+}
+
+export interface EventItem {
+  id: number;
+  cameraName: string;
+  eventType: EventType;
+  severity: "low" | "medium" | "high";
+  startTime: string;
+  endTime: string;
+  personLabels: string[];
+  confidence: number;
+  snapshotUrl: string;
+  reviewed: boolean;
+}
+
+export type EventType =
+  | "danger_zone"
+  | "climbing"
+  | "fall"
+  | "still"
+  | "child_alone"
+  | "stranger_near_child";
+
+export const EVENT_TYPE_LABELS: Record<EventType, string> = {
+  danger_zone: "危险区域进入",
+  climbing: "攀爬",
+  fall: "跌倒/躺倒",
+  still: "长时间静止",
+  child_alone: "孩子独自出现",
+  stranger_near_child: "陌生人靠近孩子",
+};
+
+export interface SummaryPerson {
+  label: string;
+  category: string;
+  appearances: number;
+  timeRanges: string[];
+}
+
+export interface SummaryContent {
+  status: "ready" | "empty";
+  statusMessage: string;
+  persons: SummaryPerson[];
+  faceAppearanceCount: number;
+  bodyAppearanceCount: number;
+  eventCount: number;
+  eventTypeCounts: Record<string, number>;
+  activityCount: number;
+  activityPercent: number;
+}
+
+export interface DailySummary {
+  id: number;
+  date: string;
+  cameraId?: number | null;
+  generatedAt: string;
+  content: SummaryContent;
+}
+
+export interface SystemStatus {
+  cpuUtilization: number;
+  gpuUtilization: number;
+  gpuMemoryUsed: number;
+  gpuMemoryTotal: number;
+  gpuStatsAvailable: boolean;
+  gpuStatsNote: string;
+  queueLength: number;
+  camerasTotal: number;
+  camerasAnalyzing: number;
+  totalVideosIndexed: number;
+  completedTasks: number;
+  totalPersonDetections: number;
+  totalPoseDetections: number;
+  totalFacesDetected: number;
+  totalFaceAppearances: number;
+  totalBodyDetections: number;
+  totalBodyAppearances: number;
+  totalBodyIdentities: number;
+  linkedBodyIdentities: number;
+  totalEvents: number;
+  dbSize: string;
+  storageUsed: string;
+  storageTotal: string;
+  lastError: string | null;
+  uptime: string;
+}
+
+export interface AnalysisTask {
+  id: number;
+  videoFileId: number;
+  cameraId: number;
+  cameraName: string;
+  filePath: string;
+  fileName: string;
+  taskType: string;
+  status: "pending" | "processing" | "done" | "error";
+  priority: number;
+  retryCount: number;
+  errorMessage: string;
+  createdAt: string;
+  startedAt: string;
+  completedAt: string;
+}
+
+export interface InferenceModelStatus {
+  ready: boolean;
+  gpu: boolean;
+  mode: string;
+  device: string;
+  provider: string;
+  error: string;
+}
+
+export interface InferenceStatus {
+  ready: boolean;
+  gpu: boolean;
+  mode: string;
+  models: Record<string, InferenceModelStatus>;
+  error: string;
+  uptime: number;
+}
+
+export interface TimelineEntry {
+  hour: number;
+  activity: number;
+  events: number;
+}
+
+export const EVENT_TYPE_ICONS: Record<EventType, string> = {
+  danger_zone: "TriangleAlert",
+  climbing: "ArrowUp",
+  fall: "Heart",
+  still: "Pause",
+  child_alone: "User",
+  stranger_near_child: "Users",
+};
+
+export const SEVERITY_COLORS: Record<string, string> = {
+  low: "#34d399",
+  medium: "#fbbf24",
+  high: "#f87171",
+};

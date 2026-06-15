@@ -1,0 +1,36 @@
+surveillance:
+  video_root: /Users/ted/mnt/disk_for_cam/@TimeLapse
+  file_extensions:
+    - .mp4
+    - .avi
+    - .h264
+
+analysis:
+  fps: 1
+  detection_confidence: 0.5
+  face_confidence: 0.6
+  max_gpu_workers: 1
+
+summary:
+  schedule_time: "08:00"
+  lookback_days: 1
+
+sidecar:
+  host: 127.0.0.1
+  port: 9091
+  venv_path: pyserver/venv
+  python_bin: ""
+  auto_install: true
+  startup_timeout_sec: 30
+  max_restarts: 3
+
+web:
+  host: 127.0.0.1
+  port: 8081
+  password: ""
+
+storage:
+  db_path: data/db/e2e-index.db
+  thumbnail_dir: data/thumbnails
+  snapshot_dir: data/snapshots
+  retention_days: 90

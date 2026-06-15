@@ -1,0 +1,12 @@
+pyserver/venv/
+pyserver/__pycache__/
+pyserver/**/__pycache__/
+
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+
+data/
+aicam
+*.pt

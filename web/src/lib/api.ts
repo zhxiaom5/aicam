@@ -1,0 +1,293 @@
+const BASE = "/api";
+
+export function toThumbnailUrl(path?: string | null): string {
+  if (!path) return "";
+  if (path.startsWith("/api/thumbnails")) return path;
+  return `${BASE}/thumbnails?path=${encodeURIComponent(path)}`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(BASE + path, {
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    ...init,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(
+      (data as { error?: string }).error || `API error: ${resp.status}`,
+    );
+  }
+  return toCamelCase(data);
+}
+
+function toCamelCase(obj: unknown): any {
+  if (obj === null || obj === undefined) return obj;
+  if (Array.isArray(obj)) return obj.map(toCamelCase);
+  if (typeof obj !== "object") return obj;
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    const camelKey = key.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+    result[camelKey] = toCamelCase(value);
+  }
+  return result;
+}
+
+function parseDangerZones(config: string): any[] {
+  try {
+    const parsed = JSON.parse(config || "{}");
+    return Array.isArray(parsed.danger_zones) ? parsed.danger_zones : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseSummaryContent(content: unknown) {
+  let parsed = content;
+  if (typeof content === "string") {
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      parsed = {};
+    }
+  }
+  if (!parsed || typeof parsed !== "object") {
+    parsed = {};
+  }
+  const value = parsed as Record<string, any>;
+  return {
+    status: value.status === "empty" ? "empty" : "ready",
+    statusMessage:
+      (typeof value.status_message === "string" && value.status_message) ||
+      (typeof value.statusMessage === "string" && value.statusMessage)
+        ? String(value.status_message || value.statusMessage)
+        : "已生成真实摘要",
+    persons: Array.isArray(value.persons)
+      ? value.persons.map((person) => ({
+          label: String(person.label || "未命名身份"),
+          category: String(person.category || "unknown"),
+          appearances: Number(person.appearances || 0),
+          timeRanges: Array.isArray(person.time_ranges)
+            ? person.time_ranges.map((item: unknown) => String(item))
+            : Array.isArray(person.timeRanges)
+              ? person.timeRanges.map((item: unknown) => String(item))
+            : [],
+        }))
+      : [],
+    faceAppearanceCount: Number(value.face_appearance_count || value.faceAppearanceCount || 0),
+    bodyAppearanceCount: Number(value.body_appearance_count || value.bodyAppearanceCount || 0),
+    eventCount: Number(value.event_count || value.eventCount || 0),
+    eventTypeCounts:
+      (value.event_type_counts && typeof value.event_type_counts === "object") ||
+      (value.eventTypeCounts && typeof value.eventTypeCounts === "object")
+        ? Object.fromEntries(
+            Object.entries(value.event_type_counts || value.eventTypeCounts).map(([key, count]) => [
+              key,
+              Number(count || 0),
+            ]),
+          )
+        : {},
+    activityCount: Number(value.activity_count || value.activityCount || 0),
+    activityPercent: Number(value.activity_percent || value.activityPercent || 0),
+  };
+}
+
+export async function getSystemStatus() {
+  return request<any>("/system/status");
+}
+
+export async function getInferenceStatus() {
+  return request<any>("/system/inference-status");
+}
+
+export async function getCameras() {
+  const data = await request<any[]>("/system/cameras");
+  if (!Array.isArray(data)) return [];
+  return data.map((cam) => ({
+    ...cam,
+    status: cam.enabled ? "online" : "offline",
+    dangerZones: parseDangerZones(cam.config),
+  }));
+}
+
+export async function getPersons(category?: string) {
+  const q = category ? `?category=${category}` : "";
+  const data = await request<any[]>(`/persons${q}`);
+  if (!Array.isArray(data)) return [];
+  return data.map((person) => ({
+    ...person,
+    firstSeen: person.createdAt || "",
+    lastSeen: person.createdAt || "",
+    thumbnailUrl: toThumbnailUrl(person.thumbnailPath || ""),
+  }));
+}
+
+export async function getEvents() {
+  const data = await request<any[]>("/search/events");
+  if (!Array.isArray(data)) return [];
+  return data.map((event) => ({
+    ...event,
+    personLabels: Array.isArray(event.personLabels) ? event.personLabels : [],
+    snapshotUrl: event.snapshotUrl || "",
+    reviewed: Boolean(event.reviewed),
+  }));
+}
+
+export async function reviewEvent(eventId: number, reviewed = true) {
+  return request<any>(`/events/${eventId}/review`, {
+    method: "POST",
+    body: JSON.stringify({ reviewed }),
+  });
+}
+
+export async function getSearchFaces(params: Record<string, string>) {
+  const query = new URLSearchParams(params).toString();
+  return request<any>(`/search/faces${query ? `?${query}` : ""}`);
+}
+
+export async function getBodies(category?: string) {
+  const q = category ? `?category=${category}` : "";
+  const data = await request<any[]>(`/bodies${q}`);
+  if (!Array.isArray(data)) return [];
+  return data;
+}
+
+export async function updateBody(
+  bodyId: number,
+  payload: { label: string; category: string },
+) {
+  return request<any>(`/bodies/${bodyId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function mergeBodies(payload: {
+  bodyIds: number[];
+  targetLabel: string;
+}) {
+  return request<any>("/bodies/merge", {
+    method: "POST",
+    body: JSON.stringify({
+      body_ids: payload.bodyIds,
+      target_label: payload.targetLabel,
+    }),
+  });
+}
+
+export async function getBodyChart(bodyId: number) {
+  const data = await request<any[]>(`/bodies/${bodyId}/chart`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function getBodyDetections(bodyId: number) {
+  const data = await request<any[]>(`/bodies/${bodyId}/detections`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function linkBodyToFace(bodyId: number, personId: number) {
+  return request<any>(`/bodies/${bodyId}/link-face`, {
+    method: "POST",
+    body: JSON.stringify({ person_id: personId }),
+  });
+}
+
+export async function unlinkBodyFromFace(bodyId: number) {
+  return request<any>(`/bodies/${bodyId}/unlink-face`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export async function getSearchBodies(params: Record<string, string>) {
+  const query = new URLSearchParams(params).toString();
+  return request<any>(`/search/bodies${query ? `?${query}` : ""}`);
+}
+
+export async function getSummaries(date: string) {
+  const data = await request<any[]>(`/summaries?date=${date}`);
+  if (!Array.isArray(data)) return [];
+  return data.map((summary) => ({
+    ...summary,
+    content: parseSummaryContent(summary.content),
+  }));
+}
+
+export async function getTimeline() {
+  const data = await request<any[]>("/system/timeline");
+  return Array.isArray(data) ? data : [];
+}
+
+export async function getPersonChart(personId: number) {
+  const data = await request<any[]>(`/persons/${personId}/chart`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function updatePerson(
+  personId: number,
+  payload: { label: string; category: string },
+) {
+  return request<any>(`/persons/${personId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function mergePersons(payload: {
+  personIds: number[];
+  targetLabel: string;
+}) {
+  return request<any>("/persons/merge", {
+    method: "POST",
+    body: JSON.stringify({
+      person_ids: payload.personIds,
+      target_label: payload.targetLabel,
+    }),
+  });
+}
+
+export async function getSettings() {
+  return request<any>("/settings");
+}
+
+export async function getTasks(params: Record<string, string> = {}) {
+  const query = new URLSearchParams(params).toString();
+  const data = await request<any[]>(`/tasks${query ? `?${query}` : ""}`);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function saveSettings(settings: Record<string, unknown>) {
+  return request<any>("/settings", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function validateVideoRootPath(path: string) {
+  return request<{ valid: boolean; error?: string }>("/system/validate-path", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
+}
+
+export async function getScanCandidates() {
+  return request<any>("/system/scan-candidates");
+}
+
+export async function rescanVideos(payload: Record<string, unknown>) {
+  return request<any>("/system/rescan", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function startWatch() {
+  return request<any>("/system/watch/start", { method: "POST", body: "{}" });
+}
+
+export async function stopWatch() {
+  return request<any>("/system/watch/stop", { method: "POST", body: "{}" });
+}
+
+export async function getWatchStatus() {
+  return request<any>("/system/watch/status");
+}

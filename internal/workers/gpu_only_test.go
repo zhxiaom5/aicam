@@ -1,0 +1,115 @@
+package workers
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aicam/internal/db"
+	"github.com/aicam/internal/sidecar"
+)
+
+type fakeStatusClient struct {
+	status *sidecar.StatusResult
+	err    error
+}
+
+func (f fakeStatusClient) Status() (*sidecar.StatusResult, error) {
+	return f.status, f.err
+}
+
+func TestSchedulerMarksTaskErrorWhenGPUUnavailable(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	cam, err := database.FindOrCreateCamera(1, "test-cam", "/tmp/root/test-cam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vf := &db.VideoFile{
+		RootID:    1,
+		CameraID:  cam.ID,
+		FilePath:  "/tmp/test.mp4",
+		FileName:  "test.mp4",
+		StartTime: "2026-04-01T19:36:44Z",
+		Status:    "pending",
+	}
+	if err := database.InsertVideoFile(vf); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
+		t.Fatal(err)
+	}
+
+	scheduler := NewScheduler(
+		database,
+		nil,
+		nil,
+		fakeStatusClient{status: &sidecar.StatusResult{
+			Ready: false,
+			GPU:   false,
+			Mode:  "unavailable",
+			Error: "person detector not on mps",
+		}},
+		30*time.Second,
+	)
+
+	scheduler.processPending()
+
+	tasks, err := database.GetAnalysisTasks(vf.CameraID, "error", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 error task, got %d", len(tasks))
+	}
+	if !strings.HasPrefix(tasks[0].ErrorMessage, "GPU-only mode") {
+		t.Fatalf("expected GPU-only error message, got %q", tasks[0].ErrorMessage)
+	}
+}
+
+func TestScannerRejectsNewTasksWhenAnalysisGateFails(t *testing.T) {
+	root := t.TempDir()
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	if err := database.SaveSettings(map[string]any{
+		"video_roots": []map[string]any{
+			{"name": "Root A", "path": root, "enabled": true, "watch_enabled": false},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := root + "/Cam-A/20250101AM"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/Cam-A-20250101-010101-1.mp4", []byte("dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := NewScanner(database, root, []string{".mp4"})
+	scanner.SetAnalysisGate(func() error {
+		return errGPUOnly("test unavailable")
+	})
+	result := scanner.Scan()
+	if len(result.Errors) == 0 {
+		t.Fatalf("expected scan errors when analysis gate fails")
+	}
+
+	var videos int
+	if err := database.Conn().QueryRow("SELECT COUNT(*) FROM video_files").Scan(&videos); err != nil {
+		t.Fatal(err)
+	}
+	if videos != 0 {
+		t.Fatalf("expected no videos indexed when gate fails, got %d", videos)
+	}
+}

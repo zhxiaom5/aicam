@@ -1,0 +1,107 @@
+package workers
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/aicam/internal/db"
+)
+
+func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+
+	cam, err := database.FindOrCreateCamera(1, "正常-客厅摄像头2", "/tmp/root/cam2")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
+
+	if _, err := database.Conn().Exec(`
+		INSERT INTO video_files (id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (18, ?, '/tmp/demo.mp4', 'demo.mp4', '2026-06-14T19:33:34Z', 127, 1024, 'done');
+		INSERT INTO persons (id, label, category, face_count) VALUES (7, '正正', 'unknown', 0);
+		INSERT INTO detections (video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence)
+		VALUES (18, ?, '2026-06-14T19:33:41Z', 7, 'face', '[0,0,10,10]', 0.9);
+		INSERT INTO identity_appearances
+			(identity_type, person_id, body_identity_id, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, duration_sec, detection_count, best_detection_id, confidence, thumbnail_path)
+		VALUES
+			('face', 7, NULL, 18, ?, '2026-06-14T19:33:41Z', '2026-06-14T19:34:54Z', 7, 80, 73, 31, 0, 0.89, ''),
+			('body', NULL, 11, 18, ?, '2026-06-14T19:33:41Z', '2026-06-14T19:35:01Z', 7, 87, 80, 48, 0, 0.84, '');
+		INSERT INTO events (camera_id, event_type, severity, start_time, end_time, confidence)
+		VALUES (?, 'fall', 'medium', '2026-06-14T19:34:57Z', '2026-06-14T19:35:02Z', 0.65);
+	`, cam.ID, cam.ID, cam.ID, cam.ID, cam.ID); err != nil {
+		t.Fatalf("seed summary data: %v", err)
+	}
+
+	worker := NewSummaryWorker(database)
+	summary, err := worker.buildSummary("2026-06-14", *cam)
+	if err != nil {
+		t.Fatalf("buildSummary: %v", err)
+	}
+	if summary == nil {
+		t.Fatal("expected summary to be generated")
+	}
+
+	var content summaryContent
+	if err := json.Unmarshal([]byte(summary.Content), &content); err != nil {
+		t.Fatalf("unmarshal summary content: %v", err)
+	}
+
+	if content.Status != "ready" {
+		t.Fatalf("expected ready summary, got %s", content.Status)
+	}
+	if content.FaceAppearanceCount != 1 || content.BodyAppearanceCount != 1 {
+		t.Fatalf("expected 1 face and 1 body appearance, got face=%d body=%d", content.FaceAppearanceCount, content.BodyAppearanceCount)
+	}
+	if content.EventTypeCounts["fall"] != 1 {
+		t.Fatalf("expected fall event count 1, got %#v", content.EventTypeCounts)
+	}
+	if len(content.Persons) != 1 || content.Persons[0].Appearances != 1 {
+		t.Fatalf("expected one person summarized from appearances, got %#v", content.Persons)
+	}
+	if len(content.Persons[0].TimeRanges) != 1 || content.Persons[0].TimeRanges[0] != "19:33:41~19:34:54" {
+		t.Fatalf("unexpected time ranges: %#v", content.Persons[0].TimeRanges)
+	}
+}
+
+func TestBuildSummaryCreatesEmptyStatusWhenVideosExistWithoutHits(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+
+	cam, err := database.FindOrCreateCamera(1, "山东老家天井2", "/tmp/root/shandong")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
+	if _, err := database.Conn().Exec(`
+		INSERT INTO video_files (camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (?, '/tmp/empty.mp4', 'empty.mp4', '2026-06-14T08:00:00Z', 60, 512, 'done')
+	`, cam.ID); err != nil {
+		t.Fatalf("seed empty summary video: %v", err)
+	}
+
+	worker := NewSummaryWorker(database)
+	summary, err := worker.buildSummary("2026-06-14", *cam)
+	if err != nil {
+		t.Fatalf("buildSummary: %v", err)
+	}
+	if summary == nil {
+		t.Fatal("expected empty summary record when videos exist")
+	}
+
+	var content summaryContent
+	if err := json.Unmarshal([]byte(summary.Content), &content); err != nil {
+		t.Fatalf("unmarshal summary content: %v", err)
+	}
+	if content.Status != "empty" {
+		t.Fatalf("expected empty summary status, got %s", content.Status)
+	}
+	if content.StatusMessage == "" {
+		t.Fatal("expected empty summary to include status message")
+	}
+}

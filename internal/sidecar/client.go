@@ -1,0 +1,237 @@
+package sidecar
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"time"
+)
+
+// DetectResult mirrors the Python sidecar's /detect response.
+type DetectResult struct {
+	Persons []PersonDet `json:"persons"`
+	Faces   []FaceDet   `json:"faces"`
+	Poses   []PoseDet   `json:"poses"`
+}
+
+type PersonDet struct {
+	BBox       [4]float64 `json:"bbox"`
+	Confidence float64    `json:"confidence"`
+}
+
+type FaceDet struct {
+	BBox       [4]float64    `json:"bbox"`
+	Keypoints  [5][2]float64 `json:"keypoints"`
+	Confidence float64       `json:"confidence"`
+}
+
+type PoseDet struct {
+	Keypoints  [17][3]float64 `json:"keypoints"`
+	Confidence float64        `json:"confidence"`
+}
+
+// RecognizeResult mirrors the sidecar's /recognize response.
+type RecognizeResult struct {
+	Embedding []float32 `json:"embedding"`
+}
+
+type ModelStatus struct {
+	Ready    bool   `json:"ready"`
+	GPU      bool   `json:"gpu"`
+	Mode     string `json:"mode"`
+	Device   string `json:"device"`
+	Provider string `json:"provider"`
+	Error    string `json:"error"`
+}
+
+// StatusResult mirrors the sidecar's /status response.
+type StatusResult struct {
+	Ready  bool                   `json:"ready"`
+	GPU    bool                   `json:"gpu"`
+	Mode   string                 `json:"mode"`
+	Models map[string]ModelStatus `json:"models"`
+	Error  string                 `json:"error"`
+	Uptime float64                `json:"uptime"`
+}
+
+// Client communicates with the Python sidecar inference service.
+type Client struct {
+	BaseURL    string
+	httpClient *http.Client
+}
+
+func NewClient(host string, port int) *Client {
+	return &Client{
+		BaseURL:    fmt.Sprintf("http://%s:%d", host, port),
+		httpClient: &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// Detect sends a JPEG frame to the sidecar for person/face/pose detection.
+func (c *Client) Detect(jpegData []byte) (*DetectResult, error) {
+	url := c.BaseURL + "/detect"
+	resp, err := c.httpClient.Post(url, "application/octet-stream", bytes.NewReader(jpegData))
+	if err != nil {
+		return nil, fmt.Errorf("sidecar detect: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var result DetectResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("sidecar detect decode: %w", err)
+	}
+	return &result, nil
+}
+
+// Recognize sends a face crop JPEG to the sidecar for feature extraction.
+func (c *Client) Recognize(faceJPEG []byte) (*RecognizeResult, error) {
+	url := c.BaseURL + "/recognize"
+	resp, err := c.httpClient.Post(url, "application/octet-stream", bytes.NewReader(faceJPEG))
+	if err != nil {
+		return nil, fmt.Errorf("sidecar recognize: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var result RecognizeResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("sidecar recognize decode: %w", err)
+	}
+	return &result, nil
+}
+
+func (c *Client) RecognizeBody(bodyJPEG []byte) (*RecognizeResult, error) {
+	url := c.BaseURL + "/recognize-body"
+	resp, err := c.httpClient.Post(url, "application/octet-stream", bytes.NewReader(bodyJPEG))
+	if err != nil {
+		return nil, fmt.Errorf("sidecar recognize-body: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var result RecognizeResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("sidecar recognize-body decode: %w", err)
+	}
+	return &result, nil
+}
+
+// Status checks if the sidecar is healthy and ready.
+func (c *Client) Status() (*StatusResult, error) {
+	url := c.BaseURL + "/status"
+	resp, err := c.httpClient.Get(url)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar status: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var result StatusResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("sidecar status decode: %w", err)
+	}
+	return &result, nil
+}
+
+// WaitReady polls /status until the sidecar reports ready=true.
+func (c *Client) WaitReady(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		st, err := c.Status()
+		if err == nil && st.Ready {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return fmt.Errorf("sidecar not ready within %v", timeout)
+}
+
+// LifecycleManager manages the Python sidecar subprocess.
+type LifecycleManager struct {
+	cmd        *exec.Cmd
+	client     *Client
+	host       string
+	port       int
+	venvPath   string
+	pythonBin  string
+	maxRestart int
+	restartCh  chan struct{}
+}
+
+type LifecycleConfig struct {
+	Host           string
+	Port           int
+	VenvPath       string
+	PythonBin      string
+	MaxRestart     int
+	StartupTimeout time.Duration
+}
+
+func DefaultLifecycleConfig() LifecycleConfig {
+	return LifecycleConfig{
+		Host:           "127.0.0.1",
+		Port:           9090,
+		VenvPath:       "pyserver/venv",
+		PythonBin:      "",
+		MaxRestart:     3,
+		StartupTimeout: 30 * time.Second,
+	}
+}
+
+func NewLifecycleManager(cfg LifecycleConfig) *LifecycleManager {
+	client := NewClient(cfg.Host, cfg.Port)
+	return &LifecycleManager{
+		client:     client,
+		host:       cfg.Host,
+		port:       cfg.Port,
+		venvPath:   cfg.VenvPath,
+		pythonBin:  cfg.PythonBin,
+		maxRestart: cfg.MaxRestart,
+		restartCh:  make(chan struct{}, 1),
+	}
+}
+
+func (m *LifecycleManager) Client() *Client { return m.client }
+
+// Start launches the Python sidecar and waits for it to be ready.
+func (m *LifecycleManager) Start() error {
+	// Determine Python binary
+	pythonBin := m.pythonBin
+	if pythonBin == "" {
+		pythonBin = m.venvPath + "/bin/python3"
+	}
+
+	serverPath := "pyserver/server.py"
+	cmd := exec.Command(pythonBin, serverPath)
+	cmd.Env = append(cmd.Environ(),
+		fmt.Sprintf("SIDECAR_HOST=%s", m.host),
+		fmt.Sprintf("SIDECAR_PORT=%d", m.port),
+	)
+
+	// Capture stderr for logging
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("sidecar stderr pipe: %w", err)
+	}
+	go io.Copy(io.Discard, stderr) // TODO: pipe to log
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("sidecar start: %w", err)
+	}
+	m.cmd = cmd
+
+	// Wait for ready
+	if err := m.client.WaitReady(30 * time.Second); err != nil {
+		m.Stop()
+		return fmt.Errorf("sidecar startup: %w", err)
+	}
+	return nil
+}
+
+// Stop terminates the sidecar process gracefully.
+func (m *LifecycleManager) Stop() {
+	if m.cmd != nil && m.cmd.Process != nil {
+		m.cmd.Process.Kill()
+		m.cmd.Wait()
+	}
+}

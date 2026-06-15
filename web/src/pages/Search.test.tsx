@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import SearchPage from "./Search";
+
+const apiMocks = vi.hoisted(() => ({
+  getSearchFaces: vi.fn().mockResolvedValue({ results: [] }),
+  getSearchBodies: vi.fn().mockResolvedValue({ results: [] }),
+}));
+
+vi.mock("../lib/api", () => ({
+  getBodies: vi.fn().mockResolvedValue([{ id: 1, label: "Body-1" }]),
+  getPersons: vi
+    .fn()
+    .mockResolvedValue([{ id: 1, label: "张三", category: "family" }]),
+  getCameras: vi
+    .fn()
+    .mockResolvedValue([{ id: 1, name: "山东老家天井2", enabled: true }]),
+  getSearchFaces: apiMocks.getSearchFaces,
+  getSearchBodies: apiMocks.getSearchBodies,
+  toThumbnailUrl: vi.fn((path: string) => path),
+}));
+
+describe("SearchPage", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("switches between face and body search modes", async () => {
+    render(
+      <MemoryRouter>
+        <SearchPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("人脸搜索")).toBeTruthy();
+    });
+    expect(apiMocks.getSearchFaces).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("人形搜索"));
+    await waitFor(() => {
+      expect(apiMocks.getSearchBodies).toHaveBeenCalled();
+    });
+  });
+
+  it("renders thumbnail image when search results include thumbnailUrl", async () => {
+    apiMocks.getSearchFaces.mockResolvedValue({
+      results: [
+        {
+          id: 1,
+          videoFileId: 18,
+          cameraName: "山东老家天井2",
+          timestamp: "2026-03-21T04:44:16Z",
+          startTime: "2026-03-21T04:44:16Z",
+          endTime: "2026-03-21T04:44:21Z",
+          frameOffsetSec: 14,
+          startOffsetSec: 12,
+          endOffsetSec: 17,
+          fileName: "demo.mp4",
+          durationSec: 5,
+          detectionCount: 2,
+          confidence: 0.81,
+          thumbnailUrl: "/api/thumbnails?path=face-1.jpg",
+          identityLabel: "张三",
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <SearchPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByAltText("张三")).toBeTruthy();
+    });
+    expect(screen.getByText("持续 5秒 · 2 帧")).toBeTruthy();
+  });
+
+  it("uses appearance time range when opening the player", async () => {
+    apiMocks.getSearchFaces.mockResolvedValue({
+      results: [
+        {
+          id: 1,
+          videoFileId: 18,
+          cameraName: "山东老家天井2",
+          timestamp: "2026-03-21T04:44:16Z",
+          startTime: "2026-03-21T04:44:16Z",
+          endTime: "2026-03-21T04:44:21Z",
+          frameOffsetSec: 14,
+          startOffsetSec: 12,
+          endOffsetSec: 17,
+          fileName: "demo.mp4",
+          durationSec: 5,
+          detectionCount: 2,
+          confidence: 0.81,
+          thumbnailUrl: "/api/thumbnails?path=face-1.jpg",
+          identityLabel: "张三",
+          identityType: "face",
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <SearchPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("search-result")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("search-result"));
+
+    expect(screen.getByText("命中区间 00:00:12 - 00:00:17")).toBeTruthy();
+    expect(screen.getByText("12秒")).toBeTruthy();
+  });
+
+  it("hydrates filters from url query params", async () => {
+    render(
+      <MemoryRouter initialEntries={["/search?mode=face&person_id=1"]}>
+        <Routes>
+          <Route path="/search" element={<SearchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.getSearchFaces).toHaveBeenCalledWith({ person_id: "1" });
+    });
+  });
+});

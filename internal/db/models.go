@@ -1,0 +1,240 @@
+package db
+
+import "time"
+
+type Camera struct {
+	ID         int    `json:"id"`
+	RootID     int    `json:"root_id"`
+	SSCameraID int    `json:"ss_camera_id"`
+	Name       string `json:"name"`
+	SourcePath string `json:"source_path"`
+	RTSPURL    string `json:"rtsp_url"`
+	Enabled    bool   `json:"enabled"`
+	Config     string `json:"config"`
+}
+
+type VideoRoot struct {
+	ID           int     `json:"id"`
+	Name         string  `json:"name"`
+	Path         string  `json:"path"`
+	Enabled      bool    `json:"enabled"`
+	WatchEnabled bool    `json:"watch_enabled"`
+	LastScanAt   string  `json:"last_scan_at"`
+	LastError    *string `json:"last_error"`
+}
+
+type VideoFile struct {
+	ID                  int     `json:"id"`
+	RootID              int     `json:"root_id"`
+	CameraID            int     `json:"camera_id"`
+	FilePath            string  `json:"file_path"`
+	FileName            string  `json:"file_name"`
+	StartTime           string  `json:"start_time"`
+	EndTime             string  `json:"end_time"`
+	DurationSec         float64 `json:"duration_sec"`
+	FileSize            int64   `json:"file_size"`
+	Status              string  `json:"status"`
+	AnalyzedFrames      int     `json:"analyzed_frames"`
+	TotalFramesEstimate int     `json:"total_frames_estimate"`
+	LastAnalyzedOffset  float64 `json:"last_analyzed_offset"`
+	CreatedAt           string  `json:"created_at"`
+}
+
+type Person struct {
+	ID            int    `json:"id"`
+	Label         string `json:"label"`
+	Category      string `json:"category"`
+	FaceEmbedding []byte `json:"-"`
+	ThumbnailPath string `json:"thumbnail_path"`
+	FaceCount     int    `json:"face_count"`
+	IsMerged      bool   `json:"is_merged"`
+	CreatedAt     string `json:"created_at"`
+}
+
+type BodyIdentity struct {
+	ID                      int    `json:"id"`
+	Label                   string `json:"label"`
+	Category                string `json:"category"`
+	RepresentativeEmbedding []byte `json:"-"`
+	ThumbnailPath           string `json:"thumbnail_path"`
+	AppearanceCount         int    `json:"appearance_count"`
+	LinkedFacePersonID      *int   `json:"linked_face_person_id"`
+	LinkedFaceLabel         string `json:"linked_face_label"`
+	LinkStatus              string `json:"link_status"`
+	IsMerged                bool   `json:"is_merged"`
+	CreatedAt               string `json:"created_at"`
+}
+
+type Detection struct {
+	ID                  int     `json:"id"`
+	VideoFileID         int     `json:"video_file_id"`
+	CameraID            int     `json:"camera_id"`
+	Timestamp           string  `json:"timestamp"`
+	FrameOffsetSec      float64 `json:"frame_offset_sec"`
+	DetectionType       string  `json:"detection_type"`
+	BBox                string  `json:"bbox"`
+	Confidence          float64 `json:"confidence"`
+	PersonID            *int    `json:"person_id"`
+	FaceEmbedding       []byte  `json:"-"`
+	BodyIdentityID      *int    `json:"body_identity_id"`
+	BodyEmbedding       []byte  `json:"-"`
+	BodyMatchConfidence float64 `json:"body_match_confidence"`
+	PoseKeypoints       string  `json:"pose_keypoints"`
+	ThumbnailPath       string  `json:"thumbnail_path"`
+}
+
+type FaceClusterSettings struct {
+	ConfidenceThreshold      float64 `json:"face_confidence"`
+	MinClusterSamples        int     `json:"face_min_cluster_samples"`
+	ClusterDistanceThreshold float64 `json:"face_cluster_distance_threshold"`
+}
+
+type BodyClusterSettings struct {
+	ConfidenceThreshold      float64 `json:"body_confidence"`
+	MinClusterSamples        int     `json:"body_min_cluster_samples"`
+	ClusterDistanceThreshold float64 `json:"body_cluster_distance_threshold"`
+}
+
+type IdentityAppearance struct {
+	ID              int     `json:"id"`
+	IdentityType    string  `json:"identity_type"`
+	PersonID        *int    `json:"person_id,omitempty"`
+	BodyIdentityID  *int    `json:"body_identity_id,omitempty"`
+	VideoFileID     int     `json:"video_file_id"`
+	CameraID        int     `json:"camera_id"`
+	StartTime       string  `json:"start_time"`
+	EndTime         string  `json:"end_time"`
+	StartOffsetSec  float64 `json:"start_offset_sec"`
+	EndOffsetSec    float64 `json:"end_offset_sec"`
+	DurationSec     float64 `json:"duration_sec"`
+	DetectionCount  int     `json:"detection_count"`
+	BestDetectionID *int    `json:"best_detection_id,omitempty"`
+	Confidence      float64 `json:"confidence"`
+	ThumbnailPath   string  `json:"thumbnail_path"`
+	CreatedAt       string  `json:"created_at"`
+}
+
+type Event struct {
+	ID           int     `json:"id"`
+	CameraID     int     `json:"camera_id"`
+	EventType    string  `json:"event_type"`
+	Severity     string  `json:"severity"`
+	StartTime    string  `json:"start_time"`
+	EndTime      string  `json:"end_time"`
+	PersonIDs    string  `json:"person_ids"`
+	DetectionIDs string  `json:"detection_ids"`
+	Confidence   float64 `json:"confidence"`
+	SnapshotPath string  `json:"snapshot_path"`
+	Reviewed     bool    `json:"reviewed"`
+}
+
+type DailySummary struct {
+	ID          int    `json:"id"`
+	Date        string `json:"date"`
+	CameraID    *int   `json:"camera_id"`
+	Content     string `json:"content"`
+	GeneratedAt string `json:"generated_at"`
+}
+
+// API response types
+type PersonFace struct {
+	ID             int     `json:"id"`
+	Timestamp      string  `json:"timestamp"`
+	FrameOffsetSec float64 `json:"frame_offset_sec"`
+	ThumbnailPath  string  `json:"thumbnail_path"`
+	Confidence     float64 `json:"confidence"`
+	CameraName     string  `json:"camera_name"`
+}
+
+type SearchResult struct {
+	ID                 int     `json:"id"`
+	AppearanceID       int     `json:"appearance_id,omitempty"`
+	VideoFileID        int     `json:"video_file_id"`
+	CameraName         string  `json:"camera_name"`
+	Timestamp          string  `json:"timestamp"`
+	StartTime          string  `json:"start_time,omitempty"`
+	EndTime            string  `json:"end_time,omitempty"`
+	VideoFile          string  `json:"video_file"`
+	FileName           string  `json:"file_name"`
+	FrameOffsetSec     float64 `json:"frame_offset_sec"`
+	StartOffsetSec     float64 `json:"start_offset_sec,omitempty"`
+	EndOffsetSec       float64 `json:"end_offset_sec,omitempty"`
+	DurationSec        float64 `json:"duration_sec,omitempty"`
+	DetectionCount     int     `json:"detection_count,omitempty"`
+	Confidence         float64 `json:"confidence"`
+	ThumbnailURL       string  `json:"thumbnail_url"`
+	PersonLabel        string  `json:"person_label"`
+	IdentityLabel      string  `json:"identity_label"`
+	IdentityType       string  `json:"identity_type"`
+	LinkedFacePersonID *int    `json:"linked_face_person_id,omitempty"`
+	LinkedFaceLabel    string  `json:"linked_face_label,omitempty"`
+	Status             string  `json:"status"`
+}
+
+type PersonResult struct {
+	PersonID     int    `json:"person_id"`
+	Label        string `json:"label"`
+	Category     string `json:"category"`
+	Appearances  int    `json:"appearances"`
+	FirstSeen    string `json:"first_seen"`
+	LastSeen     string `json:"last_seen"`
+	ThumbnailURL string `json:"thumbnail_url"`
+}
+
+type EventResult struct {
+	ID           int      `json:"id"`
+	CameraName   string   `json:"camera_name"`
+	EventType    string   `json:"event_type"`
+	Severity     string   `json:"severity"`
+	StartTime    string   `json:"start_time"`
+	PersonLabels []string `json:"person_labels"`
+	Confidence   float64  `json:"confidence"`
+	SnapshotURL  string   `json:"snapshot_url"`
+	Reviewed     bool     `json:"reviewed"`
+}
+
+type AnalysisTaskResult struct {
+	ID           int    `json:"id"`
+	VideoFileID  int    `json:"video_file_id"`
+	CameraID     int    `json:"camera_id"`
+	CameraName   string `json:"camera_name"`
+	FilePath     string `json:"file_path"`
+	FileName     string `json:"file_name"`
+	TaskType     string `json:"task_type"`
+	Status       string `json:"status"`
+	Priority     int    `json:"priority"`
+	RetryCount   int    `json:"retry_count"`
+	ErrorMessage string `json:"error_message"`
+	CreatedAt    string `json:"created_at"`
+	StartedAt    string `json:"started_at"`
+	CompletedAt  string `json:"completed_at"`
+}
+
+type SystemStatus struct {
+	CPUUtilization        float64   `json:"cpu_utilization"`
+	GPUUtilization        float64   `json:"gpu_utilization"`
+	GPUMemoryUsed         float64   `json:"gpu_memory_used"`
+	GPUMemoryTotal        float64   `json:"gpu_memory_total"`
+	GPUStatsAvailable     bool      `json:"gpu_stats_available"`
+	GPUStatsNote          string    `json:"gpu_stats_note"`
+	QueueLength           int       `json:"queue_length"`
+	CamerasTotal          int       `json:"cameras_total"`
+	CamerasAnalyzing      int       `json:"cameras_analyzing"`
+	TotalVideosIndexed    int       `json:"total_videos_indexed"`
+	CompletedTasks        int       `json:"completed_tasks"`
+	TotalPersonDetections int       `json:"total_person_detections"`
+	TotalPoseDetections   int       `json:"total_pose_detections"`
+	TotalFacesDetected    int       `json:"total_faces_detected"`
+	TotalFaceAppearances  int       `json:"total_face_appearances"`
+	TotalBodyDetections   int       `json:"total_body_detections"`
+	TotalBodyAppearances  int       `json:"total_body_appearances"`
+	TotalBodyIdentities   int       `json:"total_body_identities"`
+	LinkedBodyIdentities  int       `json:"linked_body_identities"`
+	TotalEvents           int       `json:"total_events"`
+	DBSize                string    `json:"db_size"`
+	StorageUsed           string    `json:"storage_used"`
+	StorageTotal          string    `json:"storage_total"`
+	LastError             *string   `json:"last_error"`
+	Uptime                string    `json:"uptime"`
+	StartTime             time.Time `json:"-"`
+}
