@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,38 @@ func Open(dbPath string) (*Database, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func CloneSnapshot(sourcePath string, targetPath string) error {
+	sourcePath = filepath.Clean(sourcePath)
+	targetPath = filepath.Clean(targetPath)
+	if sourcePath == targetPath {
+		return nil
+	}
+	if _, err := os.Stat(sourcePath); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(targetPath); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	conn, err := sql.Open("sqlite", sourcePath+"?_journal_mode=WAL")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+
+	quotedTarget := "'" + strings.ReplaceAll(targetPath, "'", "''") + "'"
+	if _, err := conn.Exec("VACUUM INTO " + quotedTarget); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (d *Database) migrate() error {

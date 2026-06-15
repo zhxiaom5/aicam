@@ -1046,17 +1046,17 @@ func (d *Database) ReclusterBodiesForVideo(videoFileID int, settings BodyCluster
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec("UPDATE detections SET body_identity_id = NULL, body_match_confidence = 0 WHERE video_file_id = ? AND detection_type = 'person'", videoFileID); err != nil {
+	if _, err := tx.Exec("UPDATE detections SET body_identity_id = NULL, body_match_confidence = 0 WHERE video_file_id = ? AND detection_type = ?", videoFileID, "person"); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM identity_appearances WHERE video_file_id = ? AND identity_type = 'body'", videoFileID); err != nil {
+	if _, err := tx.Exec("DELETE FROM identity_appearances WHERE video_file_id = ? AND identity_type = ?", videoFileID, "body"); err != nil {
 		return err
 	}
 
 	rows, err := tx.Query(`SELECT id, camera_id, COALESCE(timestamp,''), frame_offset_sec, confidence, COALESCE(thumbnail_path,''), body_embedding
 		FROM detections
-		WHERE video_file_id = ? AND detection_type = 'person' AND body_embedding IS NOT NULL AND confidence >= ?
-		ORDER BY id`, videoFileID, settings.ConfidenceThreshold)
+		WHERE video_file_id = ? AND detection_type = ? AND body_embedding IS NOT NULL AND confidence >= ?
+		ORDER BY id`, videoFileID, "person", settings.ConfidenceThreshold)
 	if err != nil {
 		return err
 	}

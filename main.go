@@ -5,11 +5,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/aicam/internal/api"
 	"github.com/aicam/internal/config"
 	"github.com/aicam/internal/db"
+	"github.com/aicam/internal/runtimepaths"
+	"github.com/aicam/internal/runtimeports"
 	"github.com/aicam/internal/sidecar"
 	"github.com/aicam/internal/workers"
 )
@@ -24,6 +27,52 @@ func main() {
 	if err != nil {
 		log.Printf("no %s found, using defaults: %v", configPath, err)
 		cfg = config.DefaultConfig()
+	}
+	cwd, cwdErr := os.Getwd()
+	if cwdErr != nil {
+		log.Printf("warning: getwd failed: %v", cwdErr)
+		cwd = "."
+	}
+	portOffset := runtimeports.SuggestedOffsetForCWD(cwd)
+	storagePlan, err := runtimepaths.BuildStoragePlan(cwd, cfg.Storage.DBPath, cfg.Storage.ThumbnailDir, cfg.Storage.SnapshotDir)
+	if err != nil {
+		log.Fatalf("failed to resolve runtime storage paths: %v", err)
+	}
+	cfg.Storage.DBPath = storagePlan.ResolvedDBPath
+	cfg.Storage.ThumbnailDir = storagePlan.ResolvedThumbnailDir
+	cfg.Storage.SnapshotDir = storagePlan.ResolvedSnapshotDir
+
+	webListener, webPort, err := runtimeports.ListenWithFallback(cfg.Web.Host, cfg.Web.Port, portOffset, 50)
+	if err != nil {
+		log.Fatalf("failed to reserve web port: %v", err)
+	}
+	cfg.Web.Port = webPort
+
+	sidecarPort, err := runtimeports.FindOpenPort(cfg.Sidecar.Host, cfg.Sidecar.Port, portOffset, 50)
+	if err != nil {
+		_ = webListener.Close()
+		log.Fatalf("failed to select sidecar port: %v", err)
+	}
+	cfg.Sidecar.Port = sidecarPort
+	log.Printf("instance cwd=%s", filepath.Clean(cwd))
+	log.Printf("port selection: worktree_offset=%d web=http://%s:%d sidecar=http://%s:%d", portOffset, cfg.Web.Host, cfg.Web.Port, cfg.Sidecar.Host, cfg.Sidecar.Port)
+	if storagePlan.IsWorktree && storagePlan.CanonicalDBPath != "" {
+		if _, err := os.Stat(cfg.Storage.DBPath); os.IsNotExist(err) {
+			if _, sourceErr := os.Stat(storagePlan.CanonicalDBPath); sourceErr == nil {
+				if err := db.CloneSnapshot(storagePlan.CanonicalDBPath, cfg.Storage.DBPath); err != nil {
+					_ = webListener.Close()
+					log.Fatalf("failed to initialize worktree database from %s: %v", storagePlan.CanonicalDBPath, err)
+				}
+				storagePlan.InitializedFrom = storagePlan.CanonicalDBPath
+			}
+		} else if err != nil {
+			_ = webListener.Close()
+			log.Fatalf("failed to stat runtime database path %s: %v", cfg.Storage.DBPath, err)
+		}
+	}
+	log.Printf("storage paths: db=%s thumbnails=%s snapshots=%s", cfg.Storage.DBPath, cfg.Storage.ThumbnailDir, cfg.Storage.SnapshotDir)
+	if storagePlan.InitializedFrom != "" {
+		log.Printf("worktree database initialized from snapshot source=%s", storagePlan.InitializedFrom)
 	}
 
 	// Database
@@ -110,5 +159,5 @@ func main() {
 
 	addr := fmt.Sprintf("%s:%d", cfg.Web.Host, cfg.Web.Port)
 	log.Printf("AiCam server starting on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, router))
+	log.Fatal(http.Serve(webListener, router))
 }

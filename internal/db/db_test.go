@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 )
 
@@ -28,6 +29,114 @@ func TestOpenInMemory(t *testing.T) {
 	}
 	if hasBodies != 1 {
 		t.Fatalf("expected body_identities table to exist")
+	}
+}
+
+func TestCloneSnapshotCopiesDatabaseContent(t *testing.T) {
+	sourcePath := filepath.Join(t.TempDir(), "source.db")
+	targetPath := filepath.Join(t.TempDir(), "target.db")
+
+	source, err := Open(sourcePath)
+	if err != nil {
+		t.Fatalf("Open(source): %v", err)
+	}
+	cam, err := source.FindOrCreateCamera(1, "snapshot-cam", "/tmp/root/snapshot-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
+	if err := source.InsertVideoFile(&VideoFile{
+		CameraID:  cam.ID,
+		FilePath:  "/tmp/snapshot.mp4",
+		FileName:  "snapshot.mp4",
+		StartTime: "2026-06-15T00:00:00Z",
+		Status:    "done",
+	}); err != nil {
+		t.Fatalf("InsertVideoFile: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close(source): %v", err)
+	}
+
+	if err := CloneSnapshot(sourcePath, targetPath); err != nil {
+		t.Fatalf("CloneSnapshot: %v", err)
+	}
+
+	cloned, err := Open(targetPath)
+	if err != nil {
+		t.Fatalf("Open(target): %v", err)
+	}
+	defer cloned.Close()
+
+	found, err := cloned.FindVideoFileByPath("/tmp/snapshot.mp4")
+	if err != nil {
+		t.Fatalf("FindVideoFileByPath: %v", err)
+	}
+	if found.FileName != "snapshot.mp4" {
+		t.Fatalf("expected snapshot.mp4, got %s", found.FileName)
+	}
+}
+
+func TestCloneSnapshotKeepsExistingTargetUntouched(t *testing.T) {
+	sourcePath := filepath.Join(t.TempDir(), "source.db")
+	targetPath := filepath.Join(t.TempDir(), "target.db")
+
+	source, err := Open(sourcePath)
+	if err != nil {
+		t.Fatalf("Open(source): %v", err)
+	}
+	sourceCam, err := source.FindOrCreateCamera(1, "source-cam", "/tmp/root/source-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera(source): %v", err)
+	}
+	if err := source.InsertVideoFile(&VideoFile{
+		CameraID:  sourceCam.ID,
+		FilePath:  "/tmp/from-source.mp4",
+		FileName:  "from-source.mp4",
+		StartTime: "2026-06-15T00:00:00Z",
+		Status:    "done",
+	}); err != nil {
+		t.Fatalf("InsertVideoFile(source): %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close(source): %v", err)
+	}
+
+	target, err := Open(targetPath)
+	if err != nil {
+		t.Fatalf("Open(target): %v", err)
+	}
+	targetCam, err := target.FindOrCreateCamera(2, "target-cam", "/tmp/root/target-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera(target): %v", err)
+	}
+	if err := target.InsertVideoFile(&VideoFile{
+		CameraID:  targetCam.ID,
+		FilePath:  "/tmp/from-target.mp4",
+		FileName:  "from-target.mp4",
+		StartTime: "2026-06-15T00:00:00Z",
+		Status:    "done",
+	}); err != nil {
+		t.Fatalf("InsertVideoFile(target): %v", err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatalf("Close(target): %v", err)
+	}
+
+	if err := CloneSnapshot(sourcePath, targetPath); err != nil {
+		t.Fatalf("CloneSnapshot: %v", err)
+	}
+
+	preserved, err := Open(targetPath)
+	if err != nil {
+		t.Fatalf("Open(preserved target): %v", err)
+	}
+	defer preserved.Close()
+
+	if _, err := preserved.FindVideoFileByPath("/tmp/from-target.mp4"); err != nil {
+		t.Fatalf("expected existing target row to remain: %v", err)
+	}
+	if _, err := preserved.FindVideoFileByPath("/tmp/from-source.mp4"); err == nil {
+		t.Fatalf("expected source row not to overwrite existing target")
 	}
 }
 

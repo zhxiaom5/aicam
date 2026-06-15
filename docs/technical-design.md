@@ -97,6 +97,32 @@ SurveillanceStation @TimeLapse 目录布局：
 
 ### 1.4 模块职责
 
+### 1.4.1 本地端口分配策略
+
+- 主仓库运行目录 `/Users/ted/Documents/AiCam` 继续优先使用：
+  - Web: `127.0.0.1:8080`
+  - Sidecar: `127.0.0.1:9090`
+- 当运行目录位于 `~/.codex/worktrees/...` 等 worktree 路径时，启动阶段根据 `cwd` 计算稳定端口偏移量，优先使用：
+  - `8080 + offset`
+  - `9090 + offset`
+- 若带偏移的目标端口仍被占用，则继续顺延寻找可用端口
+- Go 主进程必须在启动日志中打印：
+  - 当前运行目录
+  - 实际 Web 地址
+  - 实际 sidecar 地址
+- 若当前实例运行于 Git worktree，则主进程还必须：
+  - 解析 worktree `.git` 文件中的 `gitdir`
+  - 反推出主仓库根目录
+  - 以当前 worktree 自己的相对 `data/db/index.db`、`data/thumbnails`、`data/snapshots` 作为运行目录
+  - 当本地数据库不存在且主仓库数据库存在时，通过 SQLite 一致性快照复制主库到当前 worktree 本地数据库
+- 数据库快照初始化只在 worktree 本地数据库缺失时执行一次；初始化完成后，worktree 与主仓库数据库完全独立，不做双向同步
+- 启动日志必须额外打印：
+  - 实际数据库路径
+  - 实际缩略图目录
+  - 实际快照目录
+  - 若本次由主仓库快照初始化，则打印来源数据库路径
+- Web 监听使用预先占用的 listener 启动，避免“探测可用后马上被其他进程抢占”的竞态
+
 #### Scanner Worker (扫描调度器)
 
 - 扫描 @TimeLapse 录像目录，发现新录像文件
