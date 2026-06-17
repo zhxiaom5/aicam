@@ -241,6 +241,63 @@ describe('VideoPlayer', () => {
     expect(Number(rect?.getAttribute('y'))).toBeCloseTo(226.625, 3)
   })
 
+  it('keeps event boxes visible only inside the detected event time range', async () => {
+    apiMocks.getVideoOverlay.mockResolvedValueOnce({
+      videoFileId: 18,
+      mode: 'event',
+      sourceId: 1028,
+      coordinateWidth: 1280,
+      coordinateHeight: 720,
+      frames: [
+        {
+          frameOffsetSec: 94,
+          timestamp: '2026-06-16T04:56:46Z',
+          boxes: [
+            {
+              detectionId: 1028,
+              type: 'event-person',
+              label: '跌倒/躺倒',
+              confidence: 0.65,
+              bbox: [817.75, 453.25, 885.25, 693.75],
+            },
+          ],
+        },
+      ],
+    })
+
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="event.mp4"
+        cameraName="正常-客厅摄像头2"
+        timestamp="2026-06-16T04:56:46Z"
+        frameOffsetSec={94}
+        startOffsetSec={94}
+        endOffsetSec={94}
+        overlayMode="event"
+        overlaySourceId={1028}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 127 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 2560 })
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 1440 })
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: 360 })
+
+    fireEvent.loadedMetadata(video)
+
+    expect(screen.getByTestId('hit-range-text').textContent).toContain('命中区间 00:01:34 - 00:01:35')
+    expect(await screen.findByTestId('overlay-box-1028')).toBeTruthy()
+
+    video.currentTime = 95.5
+    fireEvent.timeUpdate(video)
+
+    expect(screen.queryByTestId('video-overlay')).toBeNull()
+  })
+
   it('interpolates overlay boxes between adjacent detection frames', async () => {
     apiMocks.getVideoOverlay.mockResolvedValueOnce({
       videoFileId: 18,
@@ -373,7 +430,7 @@ describe('VideoPlayer', () => {
 
     const hitRange = screen.getByTestId('hit-range-text')
     expect(hitRange.textContent).toContain('命中区间 00:00:10 - 00:00:20')
-    expect(hitRange.getAttribute('style')).toContain('font-weight: 700')
+    expect(hitRange.getAttribute('style')).toContain('font-weight: 800')
 
     expect(await screen.findByTestId('video-overlay')).toBeTruthy()
 
