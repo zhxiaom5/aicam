@@ -168,11 +168,13 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
 
   const progressPct = duration > 0 ? (currentTime / duration) * 100 : 0
   const highlightStart = Math.max(0, startOffsetSec ?? frameOffsetSec)
-  const highlightEnd = Math.max(highlightStart, endOffsetSec ?? highlightStart)
+  const rawHighlightEnd = Math.max(highlightStart, endOffsetSec ?? highlightStart)
+  const highlightEnd = rawHighlightEnd > highlightStart ? rawHighlightEnd : highlightStart + 1
   const trackMax = duration || Math.max(highlightEnd, frameOffsetSec, 1)
   const highlightLeftPct = trackMax > 0 ? (highlightStart / trackMax) * 100 : 0
   const highlightWidthPct = trackMax > 0 ? (Math.max(0, highlightEnd - highlightStart) / trackMax) * 100 : 0
   const isWithinHitRange = currentTime >= highlightStart && currentTime <= highlightEnd
+  const hitAccent = overlayAccentColor(overlayMode)
   const activeOverlayFrame = useMemo(() => {
     if (!isWithinHitRange) return null
     const overlayFrames = overlayState.key === overlayKey ? overlayState.frames : []
@@ -392,10 +394,13 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
               width: `${Math.max(highlightWidthPct, 0.75)}%`,
               top: '50%',
               transform: 'translateY(-50%)',
-              height: 8,
+              height: 12,
               borderRadius: 999,
-              background: 'rgba(75,131,255,0.28)',
+              background: `linear-gradient(90deg, ${hitAccent}ee, ${hitAccent}99)`,
+              boxShadow: `0 0 0 1px ${hitAccent}, 0 0 14px ${hitAccent}66`,
+              opacity: 0.86,
               pointerEvents: 'none',
+              zIndex: 0,
             }}
           />
           <input
@@ -405,6 +410,8 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             value={Math.min(currentTime, trackMax)}
             onChange={(e) => seek(Number(e.target.value))}
             style={{
+              position: 'relative',
+              zIndex: 1,
               width: '100%', height: 4, appearance: 'none', outline: 'none',
               background: `linear-gradient(to right, var(--accent-blue) ${progressPct}%, var(--bg-tertiary) ${progressPct}%)`,
               borderRadius: 2, cursor: 'pointer',
@@ -427,7 +434,15 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             </span>
             <span
               data-testid="hit-range-text"
-              style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 700 }}
+              style={{
+                fontSize: 11,
+                color: hitAccent,
+                fontWeight: 800,
+                border: `1px solid ${hitAccent}55`,
+                borderRadius: 999,
+                padding: '2px 8px',
+                background: `${hitAccent}18`,
+              }}
             >
               命中区间 {formatTime(highlightStart)} - {formatTime(highlightEnd)}
             </span>
@@ -460,6 +475,18 @@ function overlayColor(type: string) {
       return '#f97316'
     default:
       return '#e5e7eb'
+  }
+}
+
+function overlayAccentColor(mode?: 'face' | 'body' | 'event') {
+  switch (mode) {
+    case 'body':
+      return '#22c7a8'
+    case 'event':
+      return '#f97316'
+    case 'face':
+    default:
+      return '#4b83ff'
   }
 }
 

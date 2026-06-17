@@ -802,8 +802,8 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 - appearance 记录保存 `start_time/end_time/start_offset_sec/end_offset_sec/duration_sec/detection_count/best_detection_id/confidence/thumbnail_path`
 - `persons.face_count` 与 `body_identities.appearance_count` 由 appearance 数回写，不再按帧级 detection 递增
 - 录像检索默认返回 appearance 级结果，点击播放跳转到 `start_offset_sec`
-- 前端播放器消费 `start_offset_sec/end_offset_sec/duration_sec`：默认 seek 到 `start_offset_sec`，并在进度条上叠加命中区间高亮，帮助用户理解该人脸/人形在整段录像中的真实持续范围
-- 前端播放器额外消费 `GET /api/videos/{id}/overlay` 返回的逐帧检测框时间线：人脸/人形模式按 `appearance_id` 反查对应 appearance 时间段内的 detections，危险事件模式按 `event_id` 优先使用事件自身触发对象 `bbox`，其次取 `detection_ids`，为空时按事件时间窗回退到该录像内的人形 detections；播放器仅显示“当前命中结果”的框，并按最近检测帧做阶梯更新
+- 前端播放器消费 `start_offset_sec/end_offset_sec/duration_sec`：默认 seek 到 `start_offset_sec`，并在进度条上叠加命中区间高亮，帮助用户理解该人脸/人形/危险事件在整段录像中的真实持续范围；当结果只有单帧或 `start_offset_sec=end_offset_sec` 时，前端按最小 1 秒采样窗口展示高亮，避免命中区间在控制条上不可见
+- 前端播放器额外消费 `GET /api/videos/{id}/overlay` 返回的逐帧检测框时间线：人脸/人形模式按 `appearance_id` 反查对应 appearance 时间段内的 detections，危险事件模式按 `event_id` 优先使用事件自身触发对象 `bbox`，其次取 `detection_ids`，为空时按事件时间窗回退到该录像内的人形 detections；播放器仅显示“当前命中结果”的框，并且只在当前播放时间落入命中区间时显示；命中区间外必须隐藏 overlay，避免在非检测时间误导用户
 - `GET /api/videos/{id}/overlay` 必须返回 `coordinate_width/coordinate_height`，当前分析抽帧坐标系为 `1280x720`。前端绘制 bbox 时必须以该坐标系映射到播放器画面，不得直接使用源视频自然分辨率，否则 2560x1440 等源视频会出现检测框偏移。
 - 人脸/人形检索页调用 overlay 时使用 `scope=video`，加载同一身份在当前视频中的完整轨迹，避免点击单个 1 帧 appearance 后播放器只能显示静态框。播放器在相邻检测帧间隔不超过阈值时对 bbox 做线性插值；间隔过大时不跨 appearance 长距离漂移。
 
