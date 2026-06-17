@@ -309,4 +309,84 @@ describe('VideoPlayer', () => {
     expect(Number(rect?.getAttribute('x'))).toBeCloseTo(100, 3)
     expect(Number(rect?.getAttribute('y'))).toBeCloseTo(100, 3)
   })
+
+  it('renders the hit range text in bold and hides overlay boxes outside the hit range', async () => {
+    apiMocks.getVideoOverlay.mockResolvedValueOnce({
+      videoFileId: 18,
+      mode: 'face',
+      sourceId: 7,
+      coordinateWidth: 1280,
+      coordinateHeight: 720,
+      frames: [
+        {
+          frameOffsetSec: 10,
+          timestamp: '2026-06-14T19:33:44Z',
+          boxes: [
+            {
+              detectionId: 91,
+              type: 'face',
+              label: '阿姨',
+              confidence: 0.91,
+              bbox: [100, 120, 200, 260],
+            },
+          ],
+        },
+        {
+          frameOffsetSec: 20,
+          timestamp: '2026-06-14T19:33:54Z',
+          boxes: [
+            {
+              detectionId: 92,
+              type: 'face',
+              label: '阿姨',
+              confidence: 0.95,
+              bbox: [180, 200, 320, 360],
+            },
+          ],
+        },
+      ],
+    })
+
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="sample.mp4"
+        cameraName="正常-客厅摄像头2"
+        timestamp="2026-06-14T19:33:44Z"
+        frameOffsetSec={10}
+        startOffsetSec={10}
+        endOffsetSec={20}
+        overlayMode="face"
+        overlaySourceId={7}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 60 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1280 })
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 })
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: 360 })
+
+    fireEvent.loadedMetadata(video)
+
+    const hitRange = screen.getByTestId('hit-range-text')
+    expect(hitRange.textContent).toContain('命中区间 00:00:10 - 00:00:20')
+    expect(hitRange.getAttribute('style')).toContain('font-weight: 700')
+
+    expect(await screen.findByTestId('video-overlay')).toBeTruthy()
+
+    video.currentTime = 9
+    fireEvent.timeUpdate(video)
+    expect(screen.queryByTestId('video-overlay')).toBeNull()
+
+    video.currentTime = 15
+    fireEvent.timeUpdate(video)
+    expect(await screen.findByTestId('video-overlay')).toBeTruthy()
+
+    video.currentTime = 21
+    fireEvent.timeUpdate(video)
+    expect(screen.queryByTestId('video-overlay')).toBeNull()
+  })
 })

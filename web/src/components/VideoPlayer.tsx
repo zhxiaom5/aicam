@@ -172,7 +172,9 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
   const trackMax = duration || Math.max(highlightEnd, frameOffsetSec, 1)
   const highlightLeftPct = trackMax > 0 ? (highlightStart / trackMax) * 100 : 0
   const highlightWidthPct = trackMax > 0 ? (Math.max(0, highlightEnd - highlightStart) / trackMax) * 100 : 0
+  const isWithinHitRange = currentTime >= highlightStart && currentTime <= highlightEnd
   const activeOverlayFrame = useMemo(() => {
+    if (!isWithinHitRange) return null
     const overlayFrames = overlayState.key === overlayKey ? overlayState.frames : []
     if (!overlayFrames.length) return null
     let currentIndex = -1
@@ -199,7 +201,7 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
     }
     const ratio = Math.max(0, Math.min(1, (currentTime - current.frameOffsetSec) / gap))
     return interpolateOverlayFrame(current, next, ratio)
-  }, [currentTime, overlayKey, overlayState.frames, overlayState.key])
+  }, [currentTime, isWithinHitRange, overlayKey, overlayState.frames, overlayState.key])
 
   return (
     <div style={{
@@ -423,7 +425,10 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'monospace', marginLeft: 8 }}>
               {formatTime(currentTime)} / {formatTime(duration)}
             </span>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span
+              data-testid="hit-range-text"
+              style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 700 }}
+            >
               命中区间 {formatTime(highlightStart)} - {formatTime(highlightEnd)}
             </span>
           </div>
