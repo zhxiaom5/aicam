@@ -1,3 +1,7 @@
+import os
+import platform
+import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -21,17 +25,100 @@ def resolve_model_path(model_name: str) -> Path:
     return ensure_cache_dir() / model_name
 
 
-def is_coreml_primary_provider(providers: list[str]) -> bool:
-    return bool(providers) and providers[0] == "CoreMLExecutionProvider"
+def normalize_backend(mode: str | None = None) -> str:
+    selected = (mode or os.environ.get("AICAM_INFERENCE_BACKEND") or "auto").strip().lower()
+    if selected == "mac_coreml":
+        selected = "coreml"
+    if selected == "nvidia_cuda":
+        selected = "cuda"
+    if selected == "auto":
+        if platform.system() == "Darwin":
+            return "coreml"
+        if shutil.which("nvidia-smi"):
+            return "cuda"
+        return "unavailable"
+    if selected in {"coreml", "cuda"}:
+        return selected
+    return "unavailable"
 
 
-def build_model_status(providers: list[str], expected_device: str, error: str) -> dict:
-    ready = expected_device == "coreml" and is_coreml_primary_provider(providers)
+def selected_cuda_device_id() -> str:
+    return os.environ.get("AICAM_CUDA_DEVICE_ID", "").strip()
+
+
+def selected_backend() -> str:
+    return normalize_backend()
+
+
+def selected_device_name() -> str:
+    backend = selected_backend()
+    if backend == "coreml":
+        return "Apple Silicon GPU/CoreML"
+    if backend == "cuda":
+        device_id = selected_cuda_device_id() or "0"
+        if shutil.which("nvidia-smi"):
+            try:
+                output = subprocess.check_output(
+                    [
+                        "nvidia-smi",
+                        "--query-gpu=index,name",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    text=True,
+                    timeout=3,
+                )
+                for line in output.splitlines():
+                    parts = [part.strip() for part in line.split(",")]
+                    if len(parts) >= 2 and parts[0] == device_id:
+                        return parts[1]
+            except Exception:
+                pass
+        return f"CUDA device {device_id}"
+    return "unavailable"
+
+
+def provider_options() -> list[tuple[str, dict]]:
+    backend = selected_backend()
+    if backend == "coreml":
+        return [("CoreMLExecutionProvider", {})]
+    if backend == "cuda":
+        device_id = selected_cuda_device_id()
+        options = {}
+        if device_id != "":
+            options["device_id"] = int(device_id)
+        return [("CUDAExecutionProvider", options)]
+    return []
+
+
+def provider_names() -> list[str]:
+    return [provider for provider, _ in provider_options()]
+
+
+def expected_provider_name(backend: str | None = None) -> str:
+    normalized = normalize_backend(backend)
+    if normalized == "coreml":
+        return "CoreMLExecutionProvider"
+    if normalized == "cuda":
+        return "CUDAExecutionProvider"
+    return ""
+
+
+def is_gpu_primary_provider(providers: list[str], backend: str | None = None) -> bool:
+    expected = expected_provider_name(backend)
+    return bool(expected) and bool(providers) and providers[0] == expected
+
+
+def build_model_status(providers: list[str], expected_backend: str | None = None, error: str = "") -> dict:
+    backend = normalize_backend(expected_backend)
+    ready = is_gpu_primary_provider(providers, backend)
+    device_id = selected_cuda_device_id() if backend == "cuda" else ""
     return {
         "ready": ready,
         "gpu": ready,
-        "mode": "coreml" if ready else "unavailable",
-        "device": providers[0] if providers else expected_device,
-        "provider": ",".join(providers) if providers else expected_device,
+        "mode": backend if ready else "unavailable",
+        "backend": backend if ready else "unavailable",
+        "device_id": device_id,
+        "device": selected_device_name() if ready else (providers[0] if providers else backend),
+        "provider": ",".join(providers) if providers else backend,
         "error": "" if ready else error,
     }

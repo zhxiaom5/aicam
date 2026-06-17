@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
 
-import { getEvents, getSummaries, reviewEvent } from './api'
+import { getEvents, getSummaries, getVideoOverlay, reviewEvent } from './api'
 
 describe('getEvents', () => {
   afterEach(() => {
@@ -118,6 +118,10 @@ describe('getEvents', () => {
               event_type_counts: { fall: 1 },
               activity_count: 344,
               activity_percent: 0.39,
+              hourly_face_appearances: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 2 : 0),
+              hourly_body_appearances: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 5 : 0),
+              hourly_events: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 1 : 0),
+              hourly_activity: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 3 : 0),
             }),
           },
         ],
@@ -132,5 +136,29 @@ describe('getEvents', () => {
     expect(summaries[0].content.bodies[0].timeRanges).toEqual(['19:33:41~19:35:01'])
     expect(summaries[0].content.dangerEvents[0].eventType).toBe('fall')
     expect(summaries[0].content.eventTypeCounts.fall).toBe(1)
+    expect(summaries[0].content.hourlyFaceAppearances[19]).toBe(2)
+    expect(summaries[0].content.hourlyBodyAppearances[19]).toBe(5)
+    expect(summaries[0].content.hourlyEvents[19]).toBe(1)
+    expect(summaries[0].content.hourlyActivity[19]).toBe(3)
+  })
+
+  it('requests overlay timeline using video and source filters', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ video_file_id: 18, mode: 'face', source_id: 7, frames: [] }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await getVideoOverlay(18, {
+      mode: 'face',
+      appearanceId: 7,
+      startOffsetSec: 12,
+      endOffsetSec: 17,
+    })
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/videos/18/overlay?mode=face&appearance_id=7&start_offset_sec=12&end_offset_sec=17',
+      expect.any(Object),
+    )
   })
 })

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 
 	"github.com/aicam/internal/db"
+	"github.com/aicam/internal/gpu"
 	"github.com/aicam/internal/sidecar"
 	"github.com/aicam/internal/workers"
 )
@@ -62,8 +63,13 @@ func NewRouter(h *Handler) http.Handler {
 	r.Get("/api/system/status", h.getSystemStatus)
 	r.Get("/api/system/timeline", h.getTimeline)
 	r.Get("/api/system/inference-status", h.getInferenceStatus)
+	r.Get("/api/system/gpu-devices", h.getGPUDevices)
 	r.Get("/api/system/cameras", h.getCameras)
 	r.Get("/api/tasks", h.getTasks)
+	r.Post("/api/tasks/batch/rerun", h.postBatchRerunTasks)
+	r.Post("/api/tasks/batch/reaggregate", h.postBatchReaggregateTasks)
+	r.Post("/api/tasks/{id}/rerun", h.postRerunTask)
+	r.Post("/api/tasks/{id}/reaggregate", h.postReaggregateTask)
 	r.Get("/api/system/scan-candidates", h.getScanCandidates)
 	r.Get("/api/system/watch/status", h.getWatchStatus)
 	r.Post("/api/system/validate-path", h.postValidatePath)
@@ -77,6 +83,7 @@ func NewRouter(h *Handler) http.Handler {
 	r.Get("/api/search/events", h.getSearchEvents)
 	r.Post("/api/events/{id}/review", h.postReviewEvent)
 	r.Get("/api/thumbnails", h.getThumbnail)
+	r.Get("/api/videos/{id}/overlay", h.getVideoOverlay)
 	r.Get("/api/videos/{id}/stream", h.getVideoStream)
 
 	r.Get("/api/persons", h.getPersons)
@@ -121,6 +128,17 @@ func parseInt(s string, defaultVal int) int {
 	return v
 }
 
+func parseFloat(s string, defaultVal float64) float64 {
+	if s == "" {
+		return defaultVal
+	}
+	var v float64
+	if _, err := fmt.Sscanf(s, "%f", &v); err != nil {
+		return defaultVal
+	}
+	return v
+}
+
 func writeJSON(w http.ResponseWriter, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
@@ -150,6 +168,10 @@ func (h *Handler) getSystemStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, h.DB.GetSystemStatus())
 }
 
+func (h *Handler) getGPUDevices(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, gpu.DetectDevices())
+}
+
 func (h *Handler) getCameras(w http.ResponseWriter, r *http.Request) {
 	cams, _ := h.DB.GetCameras()
 	writeJSON(w, cams)
@@ -158,17 +180,222 @@ func (h *Handler) getCameras(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getTasks(w http.ResponseWriter, r *http.Request) {
 	cameraID := parseInt(r.URL.Query().Get("camera_id"), 0)
 	status := r.URL.Query().Get("status")
+	date := r.URL.Query().Get("date")
 	limit := parseInt(r.URL.Query().Get("limit"), 50)
+	offset := parseInt(r.URL.Query().Get("offset"), 0)
 
-	tasks, err := h.DB.GetAnalysisTasks(cameraID, status, limit)
+	page, err := h.DB.GetAnalysisTasksPage(cameraID, status, date, limit, offset)
 	if err != nil {
-		writeJSON(w, map[string]string{"error": err.Error()})
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	if tasks == nil {
-		tasks = []db.AnalysisTaskResult{}
+	writeJSON(w, page)
+}
+
+func (h *Handler) postRerunTask(w http.ResponseWriter, r *http.Request) {
+	taskID := parseInt(chi.URLParam(r, "id"), 0)
+	if taskID <= 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid task id"})
+		return
 	}
-	writeJSON(w, tasks)
+	newTaskID, err := h.DB.RerunAnalysisTask(taskID)
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"status": "ok", "task_id": newTaskID})
+}
+
+func (h *Handler) postReaggregateTask(w http.ResponseWriter, r *http.Request) {
+	taskID := parseInt(chi.URLParam(r, "id"), 0)
+	if taskID <= 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid task id"})
+		return
+	}
+	videoFileID, cameraID, summaryDate, err := h.DB.ReaggregateAnalysisTask(taskID)
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if h.SummaryWorker != nil && summaryDate != "" && cameraID > 0 {
+		if _, err := h.SummaryWorker.GenerateForDateRange(summaryDate, summaryDate, []int{cameraID}); err != nil {
+			writeJSON(w, map[string]any{
+				"status":        "warning",
+				"video_file_id": videoFileID,
+				"message":       fmt.Sprintf("reaggregate completed but summary refresh failed: %v", err),
+			})
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"status": "ok", "video_file_id": videoFileID})
+}
+
+func (h *Handler) postBatchRerunTasks(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CameraIDs []int    `json:"camera_ids"`
+		Dates     []string `json:"dates"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	body.CameraIDs = uniqueInts(body.CameraIDs)
+	body.Dates = uniqueNonEmptyStrings(body.Dates)
+	if len(body.CameraIDs) == 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "camera_ids is required"})
+		return
+	}
+	if len(body.Dates) == 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "dates is required"})
+		return
+	}
+	videos, err := h.DB.ListVideoFilesForCameraDates(body.CameraIDs, body.Dates)
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	results := make([]map[string]any, 0, len(videos))
+	successCount := 0
+	for _, video := range videos {
+		newTaskID, _, _, err := h.DB.RerunAnalysisVideoFile(video.ID)
+		if err != nil {
+			results = append(results, map[string]any{
+				"video_file_id": video.ID,
+				"camera_id":     video.CameraID,
+				"date":          dateOnly(video.StartTime),
+				"status":        "error",
+				"error":         err.Error(),
+			})
+			continue
+		}
+		successCount++
+		results = append(results, map[string]any{
+			"video_file_id": video.ID,
+			"camera_id":     video.CameraID,
+			"date":          dateOnly(video.StartTime),
+			"status":        "ok",
+			"new_task_id":   newTaskID,
+		})
+	}
+	writeJSON(w, map[string]any{
+		"status":        "ok",
+		"success_count": successCount,
+		"failure_count": len(videos) - successCount,
+		"results":       results,
+	})
+}
+
+func (h *Handler) postBatchReaggregateTasks(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CameraIDs []int    `json:"camera_ids"`
+		Dates     []string `json:"dates"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	body.CameraIDs = uniqueInts(body.CameraIDs)
+	body.Dates = uniqueNonEmptyStrings(body.Dates)
+	if len(body.CameraIDs) == 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "camera_ids is required"})
+		return
+	}
+	if len(body.Dates) == 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "dates is required"})
+		return
+	}
+	videos, err := h.DB.ListVideoFilesForCameraDates(body.CameraIDs, body.Dates)
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	results := make([]map[string]any, 0, len(videos))
+	successCount := 0
+	summaryTargets := map[string][]int{}
+	for _, video := range videos {
+		videoFileID, cameraID, summaryDate, err := h.DB.ReaggregateVideoFile(video.ID)
+		if err != nil {
+			results = append(results, map[string]any{
+				"video_file_id": video.ID,
+				"camera_id":     video.CameraID,
+				"date":          dateOnly(video.StartTime),
+				"status":        "error",
+				"error":         err.Error(),
+			})
+			continue
+		}
+		if summaryDate != "" && cameraID > 0 {
+			summaryTargets[summaryDate] = append(summaryTargets[summaryDate], cameraID)
+		}
+		successCount++
+		results = append(results, map[string]any{
+			"video_file_id": videoFileID,
+			"camera_id":     cameraID,
+			"date":          summaryDate,
+			"status":        "ok",
+		})
+	}
+	if h.SummaryWorker != nil {
+		for summaryDate, cameraIDs := range summaryTargets {
+			cameraIDs = uniqueInts(cameraIDs)
+			if _, err := h.SummaryWorker.GenerateForDateRange(summaryDate, summaryDate, cameraIDs); err != nil {
+				results = append(results, map[string]any{
+					"date":       summaryDate,
+					"camera_ids": cameraIDs,
+					"status":     "warning",
+					"error":      err.Error(),
+				})
+			}
+		}
+	}
+	writeJSON(w, map[string]any{
+		"status":        "ok",
+		"success_count": successCount,
+		"failure_count": len(videos) - successCount,
+		"results":       results,
+	})
+}
+
+func uniqueInts(values []int) []int {
+	seen := make(map[int]struct{}, len(values))
+	result := make([]int, 0, len(values))
+	for _, value := range values {
+		if value <= 0 {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	sort.Ints(result)
+	return result
+}
+
+func uniqueNonEmptyStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func dateOnly(value string) string {
+	if len(value) >= len("2006-01-02") {
+		return value[:len("2006-01-02")]
+	}
+	return value
 }
 
 func (h *Handler) getScanCandidates(w http.ResponseWriter, r *http.Request) {
@@ -471,6 +698,27 @@ func (h *Handler) getSearchEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, results)
 }
 
+func (h *Handler) getVideoOverlay(w http.ResponseWriter, r *http.Request) {
+	videoFileID := parseInt(chi.URLParam(r, "id"), 0)
+	if videoFileID <= 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid video id"})
+		return
+	}
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	appearanceID := parseInt(r.URL.Query().Get("appearance_id"), 0)
+	eventID := parseInt(r.URL.Query().Get("event_id"), 0)
+	startOffsetSec := parseFloat(r.URL.Query().Get("start_offset_sec"), 0)
+	endOffsetSec := parseFloat(r.URL.Query().Get("end_offset_sec"), 0)
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+
+	timeline, err := h.DB.GetVideoOverlayTimeline(videoFileID, mode, appearanceID, eventID, startOffsetSec, endOffsetSec, scope)
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, timeline)
+}
+
 func (h *Handler) postReviewEvent(w http.ResponseWriter, r *http.Request) {
 	eventID := parseInt(chi.URLParam(r, "id"), 0)
 	if eventID == 0 {
@@ -678,6 +926,40 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateFaceRecognitionSettings(settings map[string]interface{}) error {
+	if value, ok := settings["inference_backend_mode"]; ok {
+		mode, ok := value.(string)
+		if !ok || (mode != "auto" && mode != "mac_coreml" && mode != "nvidia_cuda") {
+			return fmt.Errorf("inference_backend_mode must be auto, mac_coreml, or nvidia_cuda")
+		}
+	}
+	if value, ok := settings["inference_gpu_device_id"]; ok {
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("inference_gpu_device_id must be a string")
+		}
+	}
+	if value, ok := settings["inference_gpu_device_name"]; ok {
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("inference_gpu_device_name must be a string")
+		}
+	}
+	if value, ok := settings["frame_extraction_mode"]; ok {
+		mode, ok := value.(string)
+		if !ok || (mode != "fps" && mode != "keyframe" && mode != "seek") {
+			return fmt.Errorf("frame_extraction_mode must be fps, keyframe, or seek")
+		}
+	}
+	if value, ok := settings["frame_interval_sec"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0.2 || num > 60 {
+			return fmt.Errorf("frame_interval_sec must be between 0.2 and 60")
+		}
+	}
+	if value, ok := settings["seek_batch_size"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 1 || num > 16 || num != float64(int(num)) {
+			return fmt.Errorf("seek_batch_size must be an integer between 1 and 16")
+		}
+	}
 	if value, ok := settings["face_confidence"]; ok {
 		num, ok := numericSetting(value)
 		if !ok || num < 0.5 || num > 0.99 {
@@ -712,6 +994,42 @@ func validateFaceRecognitionSettings(settings map[string]interface{}) error {
 		num, ok := numericSetting(value)
 		if !ok || num < 0.1 || num > 1 {
 			return fmt.Errorf("body_cluster_distance_threshold must be between 0.1 and 1")
+		}
+	}
+	if value, ok := settings["danger_zone_confidence"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0.1 || num > 1 {
+			return fmt.Errorf("danger_zone_confidence must be between 0.1 and 1")
+		}
+	}
+	if value, ok := settings["fall_aspect_ratio_threshold"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 1 || num > 5 {
+			return fmt.Errorf("fall_aspect_ratio_threshold must be between 1 and 5")
+		}
+	}
+	if value, ok := settings["fall_confidence"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0.1 || num > 1 {
+			return fmt.Errorf("fall_confidence must be between 0.1 and 1")
+		}
+	}
+	if value, ok := settings["child_alone_confidence"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0.1 || num > 1 {
+			return fmt.Errorf("child_alone_confidence must be between 0.1 and 1")
+		}
+	}
+	if value, ok := settings["stranger_near_child_distance_ratio"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0.01 || num > 1 {
+			return fmt.Errorf("stranger_near_child_distance_ratio must be between 0.01 and 1")
+		}
+	}
+	if value, ok := settings["stranger_near_child_confidence"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0.1 || num > 1 {
+			return fmt.Errorf("stranger_near_child_confidence must be between 0.1 and 1")
 		}
 	}
 	if value, ok := settings["identity_categories"]; ok {
@@ -815,20 +1133,35 @@ func numericSetting(value interface{}) (float64, bool) {
 }
 
 func (h *Handler) getInferenceStatus(w http.ResponseWriter, r *http.Request) {
+	settings := map[string]interface{}{}
+	if h.DB != nil {
+		if loaded, err := h.DB.GetSettings(); err == nil {
+			settings = loaded
+		}
+	}
+	config := map[string]string{
+		"inference_backend_mode":  asString(settings["inference_backend_mode"]),
+		"inference_gpu_device_id": asString(settings["inference_gpu_device_id"]),
+	}
 	if h.SidecarClient == nil {
 		writeJSON(w, map[string]interface{}{
-			"ready": false,
-			"error": "sidecar not configured",
+			"ready":  false,
+			"config": config,
+			"error":  "sidecar not configured",
 		})
 		return
 	}
 	st, err := h.SidecarClient.Status()
 	if err != nil {
 		writeJSON(w, map[string]interface{}{
-			"ready": false,
-			"error": err.Error(),
+			"ready":  false,
+			"config": config,
+			"error":  err.Error(),
 		})
 		return
+	}
+	if st.Config == nil {
+		st.Config = config
 	}
 	writeJSON(w, st)
 }

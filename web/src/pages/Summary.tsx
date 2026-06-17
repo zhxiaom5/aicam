@@ -35,6 +35,10 @@ type SummaryRecord = {
     eventTypeCounts: Record<string, number>;
     activityCount: number;
     activityPercent: number;
+    hourlyFaceAppearances: number[];
+    hourlyBodyAppearances: number[];
+    hourlyEvents: number[];
+    hourlyActivity: number[];
   };
 };
 
@@ -106,6 +110,15 @@ function formatRatio(part: number, total: number) {
   return `${Math.round((part / total) * 100)}%`;
 }
 
+function normalizeHourly(raw: number[] | undefined, total: number) {
+  const values = Array.from({ length: 24 }, (_, hour) => Number(raw?.[hour] || 0));
+  if (values.some((value) => value > 0) || total <= 0) {
+    return values;
+  }
+  values[0] = total;
+  return values;
+}
+
 export default function SummaryPage() {
   const navigate = useNavigate();
   const [selectedDate, setSelectedDate] = useState(
@@ -149,6 +162,7 @@ export default function SummaryPage() {
   function openSearchFromSummary(
     mode: "face" | "body",
     summary: SummaryRecord,
+    hour?: number,
   ) {
     const params = new URLSearchParams({ mode });
     if (summary.cameraId != null) {
@@ -156,16 +170,35 @@ export default function SummaryPage() {
     }
     params.set("date_from", summary.date);
     params.set("date_to", summary.date);
+    if (hour != null) {
+      params.set("hour", String(hour));
+    }
     navigate(`/search?${params.toString()}`);
   }
 
-  function openEventsFromSummary(summary: SummaryRecord) {
+  function openActivityFromSummary(summary: SummaryRecord, hour?: number) {
     const params = new URLSearchParams();
     if (summary.cameraId != null) {
       params.set("camera_id", String(summary.cameraId));
     }
     params.set("date_from", summary.date);
     params.set("date_to", summary.date);
+    if (hour != null) {
+      params.set("hour", String(hour));
+    }
+    navigate(`/search?${params.toString()}`);
+  }
+
+  function openEventsFromSummary(summary: SummaryRecord, hour?: number) {
+    const params = new URLSearchParams();
+    if (summary.cameraId != null) {
+      params.set("camera_id", String(summary.cameraId));
+    }
+    params.set("date_from", summary.date);
+    params.set("date_to", summary.date);
+    if (hour != null) {
+      params.set("hour", String(hour));
+    }
     navigate(`/events?${params.toString()}`);
   }
 
@@ -240,35 +273,40 @@ export default function SummaryPage() {
                 {
                   label: "人脸出现",
                   value: summary.content.faceAppearanceCount,
+                  hourly: normalizeHourly(summary.content.hourlyFaceAppearances, summary.content.faceAppearanceCount),
                   icon: Users,
                   color: "var(--accent-blue)",
-                  action: () => openSearchFromSummary("face", summary),
-                  testId: "summary-stat-face",
+                  action: (hour: number) => openSearchFromSummary("face", summary, hour),
+                  testId: "summary-hour-bar-face",
                 },
                 {
                   label: "人形出现",
                   value: summary.content.bodyAppearanceCount,
+                  hourly: normalizeHourly(summary.content.hourlyBodyAppearances, summary.content.bodyAppearanceCount),
                   icon: UserRound,
                   color: "#34d399",
-                  action: () => openSearchFromSummary("body", summary),
-                  testId: "summary-stat-body",
+                  action: (hour: number) => openSearchFromSummary("body", summary, hour),
+                  testId: "summary-hour-bar-body",
                 },
                 {
                   label: "危险事件",
                   value: summary.content.eventCount,
+                  hourly: normalizeHourly(summary.content.hourlyEvents, summary.content.eventCount),
                   icon: AlertTriangle,
                   color: "#f59e0b",
-                  action: () => openEventsFromSummary(summary),
-                  testId: "summary-stat-events",
+                  action: (hour: number) => openEventsFromSummary(summary, hour),
+                  testId: "summary-hour-bar-events",
                 },
                 {
                   label: "活动片段数",
                   value: summary.content.activityCount,
+                  hourly: normalizeHourly(summary.content.hourlyActivity, summary.content.activityCount),
                   icon: Activity,
                   color: "#a78bfa",
+                  action: (hour: number) => openActivityFromSummary(summary, hour),
+                  testId: "summary-hour-bar-activity",
                 },
               ];
-              const maxStat = Math.max(...stats.map((item) => item.value), 1);
               const cameraName =
                 summary.cameraId != null
                   ? cameraNameMap.get(Number(summary.cameraId)) ||
@@ -319,16 +357,10 @@ export default function SummaryPage() {
                   >
                     {stats.map((item) => {
                       const Icon = item.icon;
-                      const height = `${Math.max(
-                        12,
-                        (item.value / maxStat) * 84,
-                      )}px`;
+                      const maxHour = Math.max(...item.hourly, 1);
                       return (
-                        <button
+                        <div
                           key={item.label}
-                          type="button"
-                          data-testid={item.testId}
-                          onClick={item.action}
                           style={{
                             background: "var(--bg-tertiary)",
                             border: "1px solid var(--border-color)",
@@ -340,18 +372,43 @@ export default function SummaryPage() {
                             justifyContent: "flex-end",
                             gap: 8,
                             textAlign: "left",
-                            cursor: item.action ? "pointer" : "default",
                             width: "100%",
                           }}
                         >
                           <div
                             style={{
                               width: "100%",
-                              height,
-                              borderRadius: "6px 6px 0 0",
-                              background: `linear-gradient(to top, ${item.color}, rgba(255,255,255,0.08))`,
+                              height: 78,
+                              display: "grid",
+                              gridTemplateColumns: "repeat(24, minmax(0, 1fr))",
+                              alignItems: "end",
+                              gap: 2,
+                              borderBottom: "1px solid rgba(255,255,255,0.08)",
+                              paddingBottom: 1,
                             }}
-                          />
+                            aria-label={`${item.label} 小时分布`}
+                          >
+                            {item.hourly.map((count, hour) => (
+                              <button
+                                key={hour}
+                                type="button"
+                                data-testid={item.testId}
+                                title={`${hour.toString().padStart(2, "0")}:00 · ${count}`}
+                                onClick={() => item.action(hour)}
+                                style={{
+                                  height: `${Math.max(3, (count / maxHour) * 72)}px`,
+                                  minWidth: 0,
+                                  border: 0,
+                                  borderRadius: "3px 3px 0 0",
+                                  background: count > 0
+                                    ? `linear-gradient(to top, ${item.color}, rgba(255,255,255,0.28))`
+                                    : "rgba(255,255,255,0.08)",
+                                  cursor: "pointer",
+                                  padding: 0,
+                                }}
+                              />
+                            ))}
+                          </div>
                           <div
                             style={{
                               display: "flex",
@@ -367,7 +424,7 @@ export default function SummaryPage() {
                           <div style={{ fontSize: 18, fontWeight: 600 }}>
                             {item.value}
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

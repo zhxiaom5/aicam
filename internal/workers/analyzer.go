@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -8,9 +9,11 @@ import (
 	"image/jpeg"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,18 +22,25 @@ import (
 	"github.com/aicam/internal/engine"
 )
 
+const ffmpegPipeBufferSize = 4 * 1024 * 1024
+const analyzerDetectBatchSize = 4
+const analyzerFrameQueueSize = 32
+const defaultSeekBatchSize = 4
+
 // Analyzer combines FFmpeg frame extraction with sidecar inference.
 type Analyzer struct {
 	db            *db.Database
 	sidecarURL    string
 	fps           int
+	frameMode     string
 	thumbnailDir  string
 	sidecarClient detectClient
 	ruleEngine    *engine.RuleEngine
 }
 
 type recognizeResponse struct {
-	Embedding []float32 `json:"embedding"`
+	Embedding []float32          `json:"embedding"`
+	Timings   map[string]float64 `json:"timings"`
 }
 
 type detectResponse struct {
@@ -47,6 +57,9 @@ type detectResponse struct {
 		Keypoints  [17][3]float64 `json:"keypoints"`
 		Confidence float64        `json:"confidence"`
 	} `json:"poses"`
+	Timings map[string]float64 `json:"timings"`
+	Counts  map[string]int     `json:"counts"`
+	Error   string             `json:"error"`
 }
 
 type detectClient interface {
@@ -55,205 +68,980 @@ type detectClient interface {
 	RecognizeBody(bodyJPEG []byte) (*recognizeResponse, error)
 }
 
+type batchDetectClient interface {
+	BatchDetect(frames []detectFrameRequest) ([]detectFrameResponse, map[string]float64, error)
+}
+
+type batchRecognizeClient interface {
+	BatchRecognize(crops []recognizeRequest) (map[int]*recognizeResponse, map[string]float64, error)
+	BatchRecognizeBody(crops []recognizeRequest) (map[int]*recognizeResponse, map[string]float64, error)
+}
+
+type detectFrameRequest struct {
+	FrameID  int
+	JPEGData []byte
+}
+
+type detectFrameResponse struct {
+	FrameID int    `json:"frame_id"`
+	Error   string `json:"error"`
+	detectResponse
+}
+
+type batchDetectResponse struct {
+	Frames  []detectFrameResponse `json:"frames"`
+	Timings map[string]float64    `json:"timings"`
+	Counts  map[string]int        `json:"counts"`
+}
+
+type recognizeRequest struct {
+	CropID   int
+	JPEGData []byte
+}
+
+type recognizeCropResponse struct {
+	CropID    int       `json:"crop_id"`
+	Embedding []float32 `json:"embedding"`
+	Error     string    `json:"error"`
+}
+
+type batchRecognizeResponse struct {
+	Crops   []recognizeCropResponse `json:"crops"`
+	Timings map[string]float64      `json:"timings"`
+	Counts  map[string]int          `json:"counts"`
+}
+
+type frameWorkItem struct {
+	FrameID     int
+	JPEGData    []byte
+	FrameOffset float64
+}
+
+type ffmpegFrame struct {
+	JPEGData     []byte
+	ReadDuration time.Duration
+	FrameOffset  float64
+	HasOffset    bool
+	Err          error
+}
+
+type embeddingJob struct {
+	FrameIndex     int
+	DetectionIndex int
+	JPEGData       []byte
+}
+
+type preparedFrame struct {
+	Item          frameWorkItem
+	Start         time.Time
+	Detections    []*db.Detection
+	BodyJobs      []embeddingJob
+	FaceJobs      []embeddingJob
+	PersonResults []engine.PersonResult
+	FaceResults   []engine.FaceResult
+	PoseResults   []engine.PoseResult
+	Timestamp     string
+}
+
+type AnalysisPerformance struct {
+	Frames                int                `json:"frames"`
+	PersonDetections      int                `json:"person_detections"`
+	FaceDetections        int                `json:"face_detections"`
+	PoseDetections        int                `json:"pose_detections"`
+	BodyEmbeddings        int                `json:"body_embeddings"`
+	FaceEmbeddings        int                `json:"face_embeddings"`
+	Events                int                `json:"events"`
+	VideoSecondsProcessed float64            `json:"video_seconds_processed"`
+	WallSeconds           float64            `json:"wall_seconds"`
+	VideoSecondsPerSecond float64            `json:"video_seconds_per_second"`
+	StageMS               map[string]float64 `json:"stage_ms"`
+	SlowestStage          string             `json:"slowest_stage"`
+	FrameP50MS            float64            `json:"frame_p50_ms"`
+	FrameP95MS            float64            `json:"frame_p95_ms"`
+	SidecarTimingsMS      map[string]float64 `json:"sidecar_timings_ms"`
+}
+
+type performanceCollector struct {
+	start   time.Time
+	stage   map[string]time.Duration
+	sidecar map[string]float64
+	frameMS []float64
+	summary AnalysisPerformance
+}
+
+func newPerformanceCollector() *performanceCollector {
+	return &performanceCollector{
+		start:   time.Now(),
+		stage:   map[string]time.Duration{},
+		sidecar: map[string]float64{},
+	}
+}
+
+func (p *performanceCollector) addStage(name string, duration time.Duration) {
+	p.stage[name] += duration
+}
+
+func (p *performanceCollector) addSidecarTimings(prefix string, timings map[string]float64) {
+	for k, v := range timings {
+		p.sidecar[prefix+"."+k] += v
+	}
+}
+
+func (p *performanceCollector) addFrame(duration time.Duration) {
+	p.frameMS = append(p.frameMS, float64(duration.Microseconds())/1000)
+}
+
+func (p *performanceCollector) finish(videoSeconds float64) *AnalysisPerformance {
+	wall := time.Since(p.start).Seconds()
+	stageMS := map[string]float64{}
+	var slowest string
+	var slowestMS float64
+	for name, duration := range p.stage {
+		ms := float64(duration.Microseconds()) / 1000
+		stageMS[name] = ms
+		if ms > slowestMS {
+			slowest = name
+			slowestMS = ms
+		}
+	}
+	result := p.summary
+	result.VideoSecondsProcessed = roundFloat(videoSeconds, 3)
+	result.WallSeconds = roundFloat(wall, 3)
+	if wall > 0 {
+		result.VideoSecondsPerSecond = roundFloat(videoSeconds/wall, 3)
+	}
+	result.StageMS = stageMS
+	result.SlowestStage = slowest
+	result.FrameP50MS = percentile(p.frameMS, 0.50)
+	result.FrameP95MS = percentile(p.frameMS, 0.95)
+	result.SidecarTimingsMS = p.sidecar
+	return &result
+}
+
 func NewAnalyzer(database *db.Database, sidecarBaseURL string, fps int, thumbnailDir string, client detectClient) *Analyzer {
 	return &Analyzer{
 		db:            database,
 		sidecarURL:    sidecarBaseURL,
 		fps:           fps,
+		frameMode:     "fps",
 		thumbnailDir:  thumbnailDir,
 		sidecarClient: client,
 		ruleEngine:    engine.NewRuleEngine(nil),
 	}
 }
 
+func (a *Analyzer) SetFrameExtractionMode(mode string) {
+	a.frameMode = normalizeFrameExtractionMode(mode)
+}
+
 // AnalyzeVideo extracts frames from a video file and runs inference.
 // It supports resuming from a previous offset.
-func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) error {
+func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) {
+	perf := newPerformanceCollector()
 	if a.sidecarClient == nil {
-		return fmt.Errorf("sidecar not available")
+		return perf.finish(0), fmt.Errorf("sidecar not available")
 	}
 
 	log.Printf("analyzing video %d: %s (offset %.1f)", vf.ID, vf.FileName, vf.LastAnalyzedOffset)
 	faceSettings := a.db.GetFaceClusterSettings()
 	bodySettings := a.db.GetBodyClusterSettings()
-
-	// Build ffmpeg command with VideoToolbox hardware acceleration
-	args := []string{
-		"-hwaccel", "videotoolbox",
-		"-ss", fmt.Sprintf("%.1f", vf.LastAnalyzedOffset),
-		"-i", vf.FilePath,
-		"-vf", fmt.Sprintf("fps=%d,scale=1280:720", a.fps),
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"-",
+	dangerSettings := a.db.GetDangerRuleSettings()
+	a.ruleEngine.SetSettings(engine.RuleSettings{
+		DangerZoneConfidence:           dangerSettings.DangerZoneConfidence,
+		FallAspectRatioThreshold:       dangerSettings.FallAspectRatioThreshold,
+		FallConfidence:                 dangerSettings.FallConfidence,
+		ChildAloneConfidence:           dangerSettings.ChildAloneConfidence,
+		StrangerNearChildDistanceRatio: dangerSettings.StrangerNearChildDistanceRatio,
+		StrangerNearChildConfidence:    dangerSettings.StrangerNearChildConfidence,
+	})
+	settings, _ := a.db.GetSettings()
+	frameIntervalSec := frameIntervalSetting(settings, a.fps)
+	frameMode := normalizeFrameExtractionMode(stringSetting(settings["frame_extraction_mode"], a.frameMode))
+	seekBatchSize := seekBatchSizeSetting(settings)
+	keyframeOffsets := []float64(nil)
+	if frameMode == "keyframe" {
+		var err error
+		keyframeOffsets, err = keyframePacketOffsets(vf.FilePath, vf.LastAnalyzedOffset)
+		if err != nil {
+			log.Printf("  keyframe timestamp probe failed, using sequential offsets: %v", err)
+		}
 	}
 
-	cmd := exec.Command("ffmpeg", args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("ffmpeg stdout pipe: %w", err)
-	}
+	var cmd *exec.Cmd
+	var frameStream <-chan ffmpegFrame
+	if frameMode == "seek" {
+		duration := vf.DurationSec
+		if duration <= 0 {
+			var err error
+			duration, err = GetVideoDuration(vf.FilePath)
+			if err != nil {
+				return perf.finish(0), fmt.Errorf("video duration for seek extraction: %w", err)
+			}
+		}
+		frameStream = streamSeekJPEGFrames(vf.FilePath, vf.LastAnalyzedOffset, duration, frameIntervalSec, seekBatchSize, analyzerFrameQueueSize)
+	} else {
+		args := buildFFmpegFrameArgs(vf.FilePath, vf.LastAnalyzedOffset, frameIntervalSec, frameMode)
+		cmd = exec.Command("ffmpeg", args...)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return perf.finish(0), fmt.Errorf("ffmpeg stdout pipe: %w", err)
+		}
 
-	// Capture stderr for diagnostics
-	stderr := new(bytes.Buffer)
-	cmd.Stderr = stderr
+		// Capture stderr for diagnostics
+		stderr := new(bytes.Buffer)
+		cmd.Stderr = stderr
 
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("ffmpeg start: %w", err)
+		if err := cmd.Start(); err != nil {
+			return perf.finish(0), fmt.Errorf("ffmpeg start: %w", err)
+		}
+		frameStream = streamJPEGFrames(newFrameReader(stdout), analyzerFrameQueueSize)
 	}
 
 	frameCount := 0
-	frameOffset := vf.LastAnalyzedOffset
-	fpsDuration := 1.0 / float64(a.fps)
+	nextFrameOffset := vf.LastAnalyzedOffset
+	processedOffset := vf.LastAnalyzedOffset
+	frameDuration := frameIntervalSec
+	batch := make([]frameWorkItem, 0, analyzerDetectBatchSize)
+	flushBatch := func() {
+		if len(batch) == 0 {
+			return
+		}
+		detectStart := time.Now()
+		detected := a.detectBatch(batch)
+		perf.addStage("sidecar_detect_ms", time.Since(detectStart))
+		prepared := make([]*preparedFrame, 0, len(batch))
+		for _, item := range batch {
+			result, ok := detected[item.FrameID]
+			if !ok || result == nil {
+				log.Printf("  sidecar detect missing frame %d", item.FrameID)
+				continue
+			}
+			if result.Error != "" {
+				log.Printf("  sidecar detect error on frame %d: %s", item.FrameID, result.Error)
+				continue
+			}
+			perf.addSidecarTimings("detect", result.Timings)
+			frameStart := time.Now()
+			frame, ok := a.prepareDetectedFrame(vf, item, result, faceSettings, bodySettings, perf)
+			if !ok {
+				continue
+			}
+			frame.Start = frameStart
+			prepared = append(prepared, frame)
+		}
+		a.fillBatchEmbeddings(prepared, perf)
+		for _, frame := range prepared {
+			a.insertPreparedFrame(vf, frame, perf)
+			frameCount++
+			perf.summary.Frames++
+			processedOffset = frame.Item.FrameOffset + frameDuration
+			perf.addFrame(time.Since(frame.Start))
+			if frameCount%30 == 0 {
+				a.db.UpdateVideoFileProgress(vf.ID, processedOffset)
+				partial := perf.finish(processedOffset - vf.LastAnalyzedOffset)
+				log.Printf("  progress video=%d frames=%d speed=%.2fx slowest=%s p95=%.1fms",
+					vf.ID, frameCount, partial.VideoSecondsPerSecond, partial.SlowestStage, partial.FrameP95MS)
+			}
+		}
+		batch = batch[:0]
+	}
 
-	for {
-		jpegData, err := nextJPEG(stdout)
-		if err == io.EOF {
+	for frame := range frameStream {
+		perf.addStage("ffmpeg_read_ms", frame.ReadDuration)
+		if frame.Err == io.EOF {
 			break
 		}
-		if err != nil {
-			log.Printf("  read frame error: %v", err)
+		if frame.Err != nil {
+			log.Printf("  read frame error: %v", frame.Err)
 			break
 		}
 
 		// Skip empty frames
-		if len(jpegData) < 100 {
+		if len(frame.JPEGData) < 100 {
 			continue
 		}
-
-		// Run sidecar inference
-		result, err := a.sidecarClient.Detect(jpegData)
-		if err != nil {
-			log.Printf("  sidecar detect error on frame %d: %v", frameCount, err)
-			continue
+		batch = append(batch, frameWorkItem{
+			FrameID:     len(batch),
+			JPEGData:    frame.JPEGData,
+			FrameOffset: frameOffsetForFrame(frame, frameMode, frameCount+len(batch), nextFrameOffset, keyframeOffsets),
+		})
+		if frameMode == "fps" || len(keyframeOffsets) == 0 {
+			nextFrameOffset += frameDuration
 		}
-		detectionTimestamp := frameTimestamp(vf.StartTime, frameOffset)
-		personResults := make([]engine.PersonResult, 0, len(result.Persons))
-		faceResults := make([]engine.FaceResult, 0, len(result.Faces))
-		poseResults := make([]engine.PoseResult, 0, len(result.Poses))
-
-		// Save person detections
-		for _, p := range result.Persons {
-			var bodyEmbeddingBytes []byte
-			thumbnailPath := ""
-			if p.Confidence >= bodySettings.ConfidenceThreshold && (p.BBox[3]-p.BBox[1]) >= 80 {
-				bodyJPEG, cropErr := cropRegionFromJPEG(jpegData, p.BBox, 0.05, 48, 96)
-				if cropErr == nil {
-					if savedPath, saveErr := a.saveThumbnail("body", bodyJPEG); saveErr == nil {
-						thumbnailPath = savedPath
-					}
-					bodyResult, recErr := a.sidecarClient.RecognizeBody(bodyJPEG)
-					if recErr == nil && len(bodyResult.Embedding) > 0 {
-						bodyEmbeddingBytes = engine.EncodeEmbedding(bodyResult.Embedding)
-					}
-				}
-			}
-			bboxJSON, _ := json.Marshal(p.BBox)
-			personResults = append(personResults, engine.PersonResult{BBox: p.BBox})
-			a.db.InsertDetection(&db.Detection{
-				VideoFileID:    vf.ID,
-				CameraID:       vf.CameraID,
-				Timestamp:      detectionTimestamp,
-				FrameOffsetSec: frameOffset,
-				DetectionType:  "person",
-				BBox:           string(bboxJSON),
-				Confidence:     p.Confidence,
-				BodyEmbedding:  bodyEmbeddingBytes,
-				ThumbnailPath:  thumbnailPath,
-			})
-		}
-
-		// Face recognition: crop, recognize, match/create person
-		for _, f := range result.Faces {
-			if f.Confidence < faceSettings.ConfidenceThreshold {
-				continue
-			}
-			faceResults = append(faceResults, engine.FaceResult{BBox: f.BBox})
-			faceJPEG, err := cropFaceFromJPEG(jpegData, f.BBox, 0.2)
-			if err != nil {
-				log.Printf("  crop face: %v", err)
-				continue
-			}
-			thumbnailPath := ""
-			if savedPath, saveErr := a.saveThumbnail("face", faceJPEG); saveErr == nil {
-				thumbnailPath = savedPath
-			}
-
-			recResult, err := a.sidecarClient.Recognize(faceJPEG)
-			if err != nil {
-				log.Printf("  recognize: %v", err)
-				continue
-			}
-
-			bboxJSON, _ := json.Marshal(f.BBox)
-			a.db.InsertDetection(&db.Detection{
-				VideoFileID:    vf.ID,
-				CameraID:       vf.CameraID,
-				Timestamp:      detectionTimestamp,
-				FrameOffsetSec: frameOffset,
-				DetectionType:  "face",
-				BBox:           string(bboxJSON),
-				Confidence:     f.Confidence,
-				FaceEmbedding:  engine.EncodeEmbedding(recResult.Embedding),
-				ThumbnailPath:  thumbnailPath,
-			})
-		}
-
-		// Save pose detections
-		for _, p := range result.Poses {
-			kpsJSON, _ := json.Marshal(p.Keypoints)
-			poseResults = append(poseResults, engine.PoseResult{Keypoints: p.Keypoints})
-			a.db.InsertDetection(&db.Detection{
-				VideoFileID:    vf.ID,
-				CameraID:       vf.CameraID,
-				Timestamp:      detectionTimestamp,
-				FrameOffsetSec: frameOffset,
-				DetectionType:  "pose",
-				BBox:           "[]",
-				Confidence:     p.Confidence,
-				PoseKeypoints:  string(kpsJSON),
-			})
-		}
-
-		for _, event := range a.ruleEngine.Evaluate(1280, 720, personResults, faceResults, poseResults, map[int]string{}) {
-			snapshotPath := ""
-			if savedPath, saveErr := a.saveThumbnail("event", jpegData); saveErr == nil {
-				snapshotPath = savedPath
-			}
-			if err := a.db.InsertEvent(&db.Event{
-				CameraID:     vf.CameraID,
-				EventType:    event.EventType,
-				Severity:     event.Severity,
-				StartTime:    detectionTimestamp,
-				EndTime:      detectionTimestamp,
-				Confidence:   event.Confidence,
-				SnapshotPath: snapshotPath,
-			}); err != nil {
-				log.Printf("  insert event: %v", err)
-			}
-		}
-
-		frameCount++
-		frameOffset += fpsDuration
-
-		// Update progress every 30 frames
-		if frameCount%30 == 0 {
-			a.db.UpdateVideoFileProgress(vf.ID, frameOffset)
+		if len(batch) >= analyzerDetectBatchSize {
+			flushBatch()
 		}
 	}
+	flushBatch()
 
-	_ = cmd.Wait()
+	if cmd != nil {
+		_ = cmd.Wait()
+	}
 
+	reclusterStart := time.Now()
 	if err := a.db.ReclusterBodiesForVideo(vf.ID, bodySettings); err != nil {
 		log.Printf("  recluster bodies: %v", err)
 	}
 	if err := a.db.ReclusterFacesForVideo(vf.ID, faceSettings); err != nil {
 		log.Printf("  recluster faces: %v", err)
 	}
+	perf.addStage("recluster_ms", time.Since(reclusterStart))
 	a.db.UpdateVideoFileStatus(vf.ID, "done")
 
-	log.Printf("  done: %d frames analyzed from %s", frameCount, vf.FileName)
-	return nil
+	result := perf.finish(processedOffset - vf.LastAnalyzedOffset)
+	log.Printf("  done: %d frames analyzed from %s speed=%.2fx slowest=%s p50=%.1fms p95=%.1fms",
+		frameCount, vf.FileName, result.VideoSecondsPerSecond, result.SlowestStage, result.FrameP50MS, result.FrameP95MS)
+	return result, nil
+}
+
+func buildFFmpegFrameArgs(filePath string, offset float64, frameIntervalSec float64, frameMode string) []string {
+	args := []string{
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+		"-hwaccel", "videotoolbox",
+	}
+	if frameMode == "keyframe" {
+		args = append(args, "-skip_frame", "nokey")
+	}
+	args = append(args,
+		"-ss", fmt.Sprintf("%.1f", offset),
+		"-i", filePath,
+	)
+	filter := fmt.Sprintf("fps=%s,scale=1280:720", ffmpegFPSForInterval(frameIntervalSec))
+	if frameMode == "keyframe" {
+		filter = "scale=1280:720,setpts=N/TB"
+	}
+	args = append(args,
+		"-vf", filter,
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"-",
+	)
+	return args
+}
+
+func ffmpegFPSForInterval(intervalSec float64) string {
+	if intervalSec <= 0 {
+		intervalSec = 1
+	}
+	fps := 1.0 / intervalSec
+	return strconv.FormatFloat(fps, 'f', -1, 64)
+}
+
+func frameOffsetForMode(frameMode string, frameIndex int, sequentialOffset float64, keyframeOffsets []float64) float64 {
+	if frameMode == "keyframe" && frameIndex >= 0 && frameIndex < len(keyframeOffsets) {
+		return keyframeOffsets[frameIndex]
+	}
+	return sequentialOffset
+}
+
+func frameOffsetForFrame(frame ffmpegFrame, frameMode string, frameIndex int, sequentialOffset float64, keyframeOffsets []float64) float64 {
+	if frame.HasOffset {
+		return frame.FrameOffset
+	}
+	return frameOffsetForMode(frameMode, frameIndex, sequentialOffset, keyframeOffsets)
+}
+
+func normalizeFrameExtractionMode(mode string) string {
+	if mode == "keyframe" || mode == "seek" {
+		return mode
+	}
+	return "fps"
+}
+
+func keyframePacketOffsets(filePath string, minOffset float64) ([]float64, error) {
+	args := []string{
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "packet=pts_time,flags",
+		"-of", "csv=p=0",
+		filePath,
+	}
+	out, err := exec.Command("ffprobe", args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("ffprobe keyframes: %w", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	offsets := make([]float64, 0)
+	for _, line := range lines {
+		fields := strings.Split(line, ",")
+		if len(fields) < 2 || !strings.Contains(fields[len(fields)-1], "K") {
+			continue
+		}
+		pts, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil || pts < minOffset {
+			continue
+		}
+		offsets = append(offsets, pts)
+	}
+	return offsets, nil
+}
+
+func stringSetting(value interface{}, fallback string) string {
+	if s, ok := value.(string); ok && s != "" {
+		return s
+	}
+	return fallback
+}
+
+func intSetting(value interface{}, fallback int) int {
+	switch v := value.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func frameIntervalSetting(settings map[string]interface{}, fallbackFPS int) float64 {
+	interval := floatSetting(settings["frame_interval_sec"], 0)
+	if interval > 0 {
+		return interval
+	}
+	fps := intSetting(settings["fps"], fallbackFPS)
+	if fps <= 0 {
+		return 1
+	}
+	return 1.0 / float64(fps)
+}
+
+func seekBatchSizeSetting(settings map[string]interface{}) int {
+	size := intSetting(settings["seek_batch_size"], defaultSeekBatchSize)
+	if size < 1 {
+		return 1
+	}
+	if size > 16 {
+		return 16
+	}
+	return size
+}
+
+func floatSetting(value interface{}, fallback float64) float64 {
+	switch v := value.(type) {
+	case float64:
+		return v
+	case float32:
+		return float64(v)
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case json.Number:
+		if n, err := v.Float64(); err == nil {
+			return n
+		}
+	case string:
+		if n, err := strconv.ParseFloat(v, 64); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func (a *Analyzer) detectBatch(batch []frameWorkItem) map[int]*detectResponse {
+	results := make(map[int]*detectResponse, len(batch))
+	if client, ok := a.sidecarClient.(batchDetectClient); ok && len(batch) > 1 {
+		requests := make([]detectFrameRequest, 0, len(batch))
+		for _, item := range batch {
+			requests = append(requests, detectFrameRequest{FrameID: item.FrameID, JPEGData: item.JPEGData})
+		}
+		frames, timings, err := client.BatchDetect(requests)
+		if err == nil {
+			for _, frame := range frames {
+				resp := frame.detectResponse
+				resp.Error = frame.Error
+				if len(resp.Timings) == 0 && len(timings) > 0 {
+					resp.Timings = map[string]float64{"batch_total_ms": timings["total_ms"]}
+				}
+				results[frame.FrameID] = &resp
+			}
+			return results
+		}
+		log.Printf("  batch detect failed, falling back to per-frame detect: %v", err)
+	}
+	for _, item := range batch {
+		result, err := a.sidecarClient.Detect(item.JPEGData)
+		if err != nil {
+			results[item.FrameID] = &detectResponse{Error: err.Error()}
+			continue
+		}
+		results[item.FrameID] = result
+	}
+	return results
+}
+
+func (a *Analyzer) prepareDetectedFrame(vf *db.VideoFile, item frameWorkItem, result *detectResponse, faceSettings db.FaceClusterSettings, bodySettings db.BodyClusterSettings, perf *performanceCollector) (*preparedFrame, bool) {
+	detectionTimestamp := frameTimestamp(vf.StartTime, item.FrameOffset)
+	personResults := make([]engine.PersonResult, 0, len(result.Persons))
+	faceResults := make([]engine.FaceResult, 0, len(result.Faces))
+	poseResults := make([]engine.PoseResult, 0, len(result.Poses))
+	frameDetections := make([]*db.Detection, 0, len(result.Persons)+len(result.Faces)+len(result.Poses))
+	var decodedFrame image.Image
+	bodyJobs := make([]embeddingJob, 0)
+	faceJobs := make([]embeddingJob, 0)
+
+	for _, p := range result.Persons {
+		thumbnailPath := ""
+		var bodyJPEG []byte
+		if p.Confidence >= bodySettings.ConfidenceThreshold && (p.BBox[3]-p.BBox[1]) >= 80 {
+			cropStart := time.Now()
+			var cropErr error
+			decodedFrame, cropErr = ensureDecodedFrame(decodedFrame, item.JPEGData)
+			if cropErr == nil {
+				bodyJPEG, cropErr = cropRegionFromImage(decodedFrame, p.BBox, 0.05, 48, 96)
+			}
+			perf.addStage("crop_ms", time.Since(cropStart))
+			if cropErr == nil {
+				thumbStart := time.Now()
+				if savedPath, saveErr := a.saveThumbnail("body", bodyJPEG); saveErr == nil {
+					thumbnailPath = savedPath
+				}
+				perf.addStage("thumbnail_write_ms", time.Since(thumbStart))
+			}
+		}
+		bboxJSON, _ := json.Marshal(p.BBox)
+		personResults = append(personResults, engine.PersonResult{BBox: p.BBox})
+		frameDetections = append(frameDetections, &db.Detection{
+			VideoFileID:    vf.ID,
+			CameraID:       vf.CameraID,
+			Timestamp:      detectionTimestamp,
+			FrameOffsetSec: item.FrameOffset,
+			DetectionType:  "person",
+			BBox:           string(bboxJSON),
+			Confidence:     p.Confidence,
+			ThumbnailPath:  thumbnailPath,
+		})
+		if len(bodyJPEG) > 0 {
+			bodyJobs = append(bodyJobs, embeddingJob{DetectionIndex: len(frameDetections) - 1, JPEGData: bodyJPEG})
+		}
+		perf.summary.PersonDetections++
+	}
+
+	for _, f := range result.Faces {
+		if f.Confidence < faceSettings.ConfidenceThreshold {
+			continue
+		}
+		faceResults = append(faceResults, engine.FaceResult{BBox: f.BBox})
+		cropStart := time.Now()
+		var err error
+		decodedFrame, err = ensureDecodedFrame(decodedFrame, item.JPEGData)
+		var faceJPEG []byte
+		if err == nil {
+			faceJPEG, err = cropFaceFromImage(decodedFrame, f.BBox, 0.2)
+		}
+		perf.addStage("crop_ms", time.Since(cropStart))
+		if err != nil {
+			log.Printf("  crop face: %v", err)
+			continue
+		}
+		thumbnailPath := ""
+		thumbStart := time.Now()
+		if savedPath, saveErr := a.saveThumbnail("face", faceJPEG); saveErr == nil {
+			thumbnailPath = savedPath
+		}
+		perf.addStage("thumbnail_write_ms", time.Since(thumbStart))
+
+		bboxJSON, _ := json.Marshal(f.BBox)
+		frameDetections = append(frameDetections, &db.Detection{
+			VideoFileID:    vf.ID,
+			CameraID:       vf.CameraID,
+			Timestamp:      detectionTimestamp,
+			FrameOffsetSec: item.FrameOffset,
+			DetectionType:  "face",
+			BBox:           string(bboxJSON),
+			Confidence:     f.Confidence,
+			ThumbnailPath:  thumbnailPath,
+		})
+		faceJobs = append(faceJobs, embeddingJob{DetectionIndex: len(frameDetections) - 1, JPEGData: faceJPEG})
+		perf.summary.FaceDetections++
+	}
+
+	for _, p := range result.Poses {
+		kpsJSON, _ := json.Marshal(p.Keypoints)
+		poseResults = append(poseResults, engine.PoseResult{Keypoints: p.Keypoints})
+		frameDetections = append(frameDetections, &db.Detection{
+			VideoFileID:    vf.ID,
+			CameraID:       vf.CameraID,
+			Timestamp:      detectionTimestamp,
+			FrameOffsetSec: item.FrameOffset,
+			DetectionType:  "pose",
+			BBox:           "[]",
+			Confidence:     p.Confidence,
+			PoseKeypoints:  string(kpsJSON),
+		})
+		perf.summary.PoseDetections++
+	}
+	return &preparedFrame{
+		Item:          item,
+		Detections:    frameDetections,
+		BodyJobs:      bodyJobs,
+		FaceJobs:      faceJobs,
+		PersonResults: personResults,
+		FaceResults:   faceResults,
+		PoseResults:   poseResults,
+		Timestamp:     detectionTimestamp,
+	}, true
+}
+
+func (a *Analyzer) insertPreparedFrame(vf *db.VideoFile, frame *preparedFrame, perf *performanceCollector) {
+	ruleStart := time.Now()
+	for _, event := range a.ruleEngine.Evaluate(1280, 720, frame.PersonResults, frame.FaceResults, frame.PoseResults, map[int]string{}) {
+		snapshotPath := ""
+		thumbStart := time.Now()
+		if savedPath, saveErr := a.saveThumbnail("event", frame.Item.JPEGData); saveErr == nil {
+			snapshotPath = savedPath
+		}
+		perf.addStage("thumbnail_write_ms", time.Since(thumbStart))
+		eventBBox := "[]"
+		if event.HasBBox {
+			if bboxJSON, err := json.Marshal(event.BBox); err == nil {
+				eventBBox = string(bboxJSON)
+			}
+		}
+		if err := a.db.InsertEvent(&db.Event{
+			CameraID:     vf.CameraID,
+			EventType:    event.EventType,
+			Severity:     event.Severity,
+			StartTime:    frame.Timestamp,
+			EndTime:      frame.Timestamp,
+			BBox:         eventBBox,
+			Confidence:   event.Confidence,
+			SnapshotPath: snapshotPath,
+		}); err != nil {
+			log.Printf("  insert event: %v", err)
+		}
+		perf.summary.Events++
+	}
+	perf.addStage("rule_engine_ms", time.Since(ruleStart))
+
+	dbStart := time.Now()
+	if err := a.db.InsertDetections(frame.Detections); err != nil {
+		log.Printf("  insert detections: %v", err)
+	}
+	perf.addStage("db_write_ms", time.Since(dbStart))
+}
+
+func (a *Analyzer) fillBatchEmbeddings(frames []*preparedFrame, perf *performanceCollector) {
+	a.fillBodyEmbeddings(frames, perf)
+	a.fillFaceEmbeddings(frames, perf)
+}
+
+func (a *Analyzer) fillBodyEmbeddings(frames []*preparedFrame, perf *performanceCollector) {
+	jobs := collectEmbeddingJobs(frames, true)
+	if len(jobs) == 0 {
+		return
+	}
+	start := time.Now()
+	if client, ok := a.sidecarClient.(batchRecognizeClient); ok && len(jobs) > 1 {
+		requests := make([]recognizeRequest, 0, len(jobs))
+		indexes := map[int]embeddingJob{}
+		for idx, job := range jobs {
+			requests = append(requests, recognizeRequest{CropID: idx, JPEGData: job.JPEGData})
+			indexes[idx] = job
+		}
+		results, timings, err := client.BatchRecognizeBody(requests)
+		perf.addStage("body_recognize_ms", time.Since(start))
+		if err == nil {
+			perf.addSidecarTimings("body", timings)
+			for cropID, result := range results {
+				if result != nil && len(result.Embedding) > 0 {
+					job := indexes[cropID]
+					frames[job.FrameIndex].Detections[job.DetectionIndex].BodyEmbedding = engine.EncodeEmbedding(result.Embedding)
+					perf.summary.BodyEmbeddings++
+				}
+			}
+			return
+		}
+		log.Printf("  batch recognize-body failed, falling back to single crop: %v", err)
+	} else {
+		perf.addStage("body_recognize_ms", 0)
+	}
+	for _, job := range jobs {
+		singleStart := time.Now()
+		result, err := a.sidecarClient.RecognizeBody(job.JPEGData)
+		perf.addStage("body_recognize_ms", time.Since(singleStart))
+		if err == nil && len(result.Embedding) > 0 {
+			perf.addSidecarTimings("body", result.Timings)
+			frames[job.FrameIndex].Detections[job.DetectionIndex].BodyEmbedding = engine.EncodeEmbedding(result.Embedding)
+			perf.summary.BodyEmbeddings++
+		}
+	}
+}
+
+func (a *Analyzer) fillFaceEmbeddings(frames []*preparedFrame, perf *performanceCollector) {
+	jobs := collectEmbeddingJobs(frames, false)
+	if len(jobs) == 0 {
+		return
+	}
+	start := time.Now()
+	if client, ok := a.sidecarClient.(batchRecognizeClient); ok && len(jobs) > 1 {
+		requests := make([]recognizeRequest, 0, len(jobs))
+		indexes := map[int]embeddingJob{}
+		for idx, job := range jobs {
+			requests = append(requests, recognizeRequest{CropID: idx, JPEGData: job.JPEGData})
+			indexes[idx] = job
+		}
+		results, timings, err := client.BatchRecognize(requests)
+		perf.addStage("face_recognize_ms", time.Since(start))
+		if err == nil {
+			perf.addSidecarTimings("face", timings)
+			for cropID, result := range results {
+				if result != nil && len(result.Embedding) > 0 {
+					job := indexes[cropID]
+					frames[job.FrameIndex].Detections[job.DetectionIndex].FaceEmbedding = engine.EncodeEmbedding(result.Embedding)
+					perf.summary.FaceEmbeddings++
+				}
+			}
+			return
+		}
+		log.Printf("  batch recognize failed, falling back to single crop: %v", err)
+	} else {
+		perf.addStage("face_recognize_ms", 0)
+	}
+	for _, job := range jobs {
+		singleStart := time.Now()
+		result, err := a.sidecarClient.Recognize(job.JPEGData)
+		perf.addStage("face_recognize_ms", time.Since(singleStart))
+		if err == nil && len(result.Embedding) > 0 {
+			perf.addSidecarTimings("face", result.Timings)
+			frames[job.FrameIndex].Detections[job.DetectionIndex].FaceEmbedding = engine.EncodeEmbedding(result.Embedding)
+			perf.summary.FaceEmbeddings++
+		}
+	}
+}
+
+func collectEmbeddingJobs(frames []*preparedFrame, body bool) []embeddingJob {
+	var jobs []embeddingJob
+	for frameIndex, frame := range frames {
+		source := frame.FaceJobs
+		if body {
+			source = frame.BodyJobs
+		}
+		for _, job := range source {
+			job.FrameIndex = frameIndex
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
+}
+
+func newFrameReader(r io.Reader) *bufio.Reader {
+	return bufio.NewReaderSize(r, ffmpegPipeBufferSize)
+}
+
+func streamJPEGFrames(r io.Reader, queueSize int) <-chan ffmpegFrame {
+	if queueSize < 1 {
+		queueSize = 1
+	}
+	frames := make(chan ffmpegFrame, queueSize)
+	go func() {
+		defer close(frames)
+		for {
+			start := time.Now()
+			jpegData, err := nextJPEG(r)
+			frames <- ffmpegFrame{
+				JPEGData:     jpegData,
+				ReadDuration: time.Since(start),
+				Err:          err,
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return frames
+}
+
+func streamSeekJPEGFrames(filePath string, startOffset, duration, intervalSec float64, batchSize, queueSize int) <-chan ffmpegFrame {
+	if queueSize < 1 {
+		queueSize = 1
+	}
+	if intervalSec <= 0 {
+		intervalSec = 1
+	}
+	if batchSize < 1 {
+		batchSize = 1
+	}
+	frames := make(chan ffmpegFrame, queueSize)
+	go func() {
+		defer close(frames)
+		for batchOffsets := range seekOffsetBatches(startOffset, duration, intervalSec, batchSize) {
+			start := time.Now()
+			jpegs, err := extractSeekJPEGFrames(filePath, batchOffsets)
+			readDuration := time.Since(start)
+			if err != nil {
+				frames <- ffmpegFrame{ReadDuration: readDuration, FrameOffset: batchOffsets[0], HasOffset: true, Err: err}
+				return
+			}
+			if len(jpegs) == 0 {
+				frames <- ffmpegFrame{ReadDuration: readDuration, FrameOffset: batchOffsets[0], HasOffset: true, Err: io.EOF}
+				return
+			}
+			for idx, jpegData := range jpegs {
+				if idx >= len(batchOffsets) {
+					break
+				}
+				frames <- ffmpegFrame{
+					JPEGData:     jpegData,
+					ReadDuration: readDurationForBatchFrame(readDuration, idx, len(jpegs)),
+					FrameOffset:  batchOffsets[idx],
+					HasOffset:    true,
+				}
+			}
+			if len(jpegs) < len(batchOffsets) {
+				frames <- ffmpegFrame{FrameOffset: batchOffsets[len(jpegs)], HasOffset: true, Err: io.EOF}
+				return
+			}
+		}
+		frames <- ffmpegFrame{Err: io.EOF}
+	}()
+	return frames
+}
+
+func extractSeekJPEGFrame(filePath string, offset float64) ([]byte, error) {
+	frames, err := extractSeekJPEGFrames(filePath, []float64{offset})
+	if err != nil {
+		return nil, err
+	}
+	if len(frames) == 0 {
+		return nil, io.EOF
+	}
+	return frames[0], nil
+}
+
+func seekOffsetBatches(startOffset, duration, intervalSec float64, batchSize int) <-chan []float64 {
+	out := make(chan []float64)
+	go func() {
+		defer close(out)
+		if intervalSec <= 0 {
+			intervalSec = 1
+		}
+		if batchSize < 1 {
+			batchSize = 1
+		}
+		batch := make([]float64, 0, batchSize)
+		for offset := startOffset; offset < duration; offset += intervalSec {
+			batch = append(batch, offset)
+			if len(batch) >= batchSize {
+				out <- append([]float64(nil), batch...)
+				batch = batch[:0]
+			}
+		}
+		if len(batch) > 0 {
+			out <- append([]float64(nil), batch...)
+		}
+	}()
+	return out
+}
+
+func extractSeekJPEGFrames(filePath string, offsets []float64) ([][]byte, error) {
+	if len(offsets) == 0 {
+		return nil, io.EOF
+	}
+	tmpDir, err := os.MkdirTemp("", "aicam-seek-*")
+	if err != nil {
+		return nil, fmt.Errorf("create seek temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	outputPaths := make([]string, 0, len(offsets))
+	for idx := range offsets {
+		outputPaths = append(outputPaths, filepath.Join(tmpDir, fmt.Sprintf("%03d.jpg", idx)))
+	}
+	args := buildSeekBatchArgs(filePath, offsets, outputPaths)
+	out, err := exec.Command("ffmpeg", args...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg seek frames %s: %w", formatOffsets(offsets), err)
+	}
+	_ = out
+
+	frames := make([][]byte, 0, len(outputPaths))
+	for _, outputPath := range outputPaths {
+		jpegData, err := os.ReadFile(outputPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return frames, nil
+			}
+			return nil, fmt.Errorf("read seek output %s: %w", outputPath, err)
+		}
+		if len(jpegData) == 0 {
+			return frames, nil
+		}
+		frames = append(frames, jpegData)
+	}
+	return frames, nil
+}
+
+func buildSeekBatchArgs(filePath string, offsets []float64, outputPaths []string) []string {
+	args := []string{
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+	}
+	for _, offset := range offsets {
+		args = append(args,
+			"-ss", fmt.Sprintf("%.3f", offset),
+			"-i", filePath,
+		)
+	}
+	for idx := range offsets {
+		outputPath := ""
+		if idx < len(outputPaths) {
+			outputPath = outputPaths[idx]
+		}
+		args = append(args,
+			"-map", fmt.Sprintf("%d:v:0", idx),
+			"-frames:v", "1",
+			"-vf", "scale=1280:720",
+			outputPath,
+		)
+	}
+	return args
+}
+
+func formatOffsets(offsets []float64) string {
+	parts := make([]string, 0, len(offsets))
+	for _, offset := range offsets {
+		parts = append(parts, fmt.Sprintf("%.3f", offset))
+	}
+	return strings.Join(parts, ",")
+}
+
+func readDurationForBatchFrame(duration time.Duration, index, count int) time.Duration {
+	if count <= 0 {
+		return duration
+	}
+	if index == 0 {
+		return duration
+	}
+	return 0
+}
+
+func splitJPEGFrames(r io.Reader) ([][]byte, error) {
+	frames := make([][]byte, 0)
+	reader := newFrameReader(r)
+	for {
+		frame, err := nextJPEG(reader)
+		if err != nil {
+			if err == io.EOF {
+				return frames, nil
+			}
+			return frames, err
+		}
+		frames = append(frames, frame)
+	}
 }
 
 // nextJPEG reads the next complete JPEG frame from an ffmpeg pipe.
@@ -323,6 +1111,10 @@ func cropFaceFromJPEG(jpegData []byte, bbox [4]float64, padding float64) ([]byte
 	return cropRegionFromJPEG(jpegData, bbox, padding, 10, 10)
 }
 
+func cropFaceFromImage(img image.Image, bbox [4]float64, padding float64) ([]byte, error) {
+	return cropRegionFromImage(img, bbox, padding, 10, 10)
+}
+
 func (a *Analyzer) saveThumbnail(prefix string, jpegData []byte) (string, error) {
 	if len(jpegData) == 0 || a.thumbnailDir == "" {
 		return "", nil
@@ -343,6 +1135,21 @@ func cropRegionFromJPEG(jpegData []byte, bbox [4]float64, padding float64, minWi
 	if err != nil {
 		return nil, fmt.Errorf("decode jpeg: %w", err)
 	}
+	return cropRegionFromImage(img, bbox, padding, minWidth, minHeight)
+}
+
+func ensureDecodedFrame(img image.Image, jpegData []byte) (image.Image, error) {
+	if img != nil {
+		return img, nil
+	}
+	decoded, err := jpeg.Decode(bytes.NewReader(jpegData))
+	if err != nil {
+		return nil, fmt.Errorf("decode jpeg: %w", err)
+	}
+	return decoded, nil
+}
+
+func cropRegionFromImage(img image.Image, bbox [4]float64, padding float64, minWidth, minHeight int) ([]byte, error) {
 	bounds := img.Bounds()
 
 	w := bbox[2] - bbox[0]
@@ -369,6 +1176,27 @@ func cropRegionFromJPEG(jpegData []byte, bbox [4]float64, padding float64, minWi
 		return nil, fmt.Errorf("encode crop: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+func percentile(values []float64, q float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	copied := append([]float64(nil), values...)
+	sort.Float64s(copied)
+	idx := int(math.Ceil(q*float64(len(copied)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(copied) {
+		idx = len(copied) - 1
+	}
+	return roundFloat(copied[idx], 3)
+}
+
+func roundFloat(v float64, places int) float64 {
+	scale := math.Pow10(places)
+	return math.Round(v*scale) / scale
 }
 
 func clampInt(v, min, max int) int {

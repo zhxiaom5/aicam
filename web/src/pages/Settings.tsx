@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import {
   getCameras,
+  getGPUDevices,
   getInferenceStatus,
   getScanCandidates,
   getSettings,
@@ -37,7 +38,9 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
   const [videoRoots, setVideoRoots] = useState<VideoRoot[]>([])
-  const [fps, setFps] = useState('1')
+  const [frameExtractionMode, setFrameExtractionMode] = useState('fps')
+  const [frameIntervalSec, setFrameIntervalSec] = useState('1')
+  const [seekBatchSize, setSeekBatchSize] = useState('4')
   const [summaryTime, setSummaryTime] = useState('08:00')
   const [detConfidence, setDetConfidence] = useState('0.5')
   const [faceConfidence, setFaceConfidence] = useState('0.65')
@@ -46,6 +49,16 @@ export default function SettingsPage() {
   const [bodyConfidence, setBodyConfidence] = useState('0.45')
   const [bodyMinClusterSamples, setBodyMinClusterSamples] = useState('4')
   const [bodyClusterDistanceThreshold, setBodyClusterDistanceThreshold] = useState('0.28')
+  const [dangerZoneConfidence, setDangerZoneConfidence] = useState('0.85')
+  const [fallAspectRatioThreshold, setFallAspectRatioThreshold] = useState('1.5')
+  const [fallConfidence, setFallConfidence] = useState('0.65')
+  const [childAloneConfidence, setChildAloneConfidence] = useState('0.8')
+  const [strangerNearChildDistanceRatio, setStrangerNearChildDistanceRatio] = useState('0.15')
+  const [strangerNearChildConfidence, setStrangerNearChildConfidence] = useState('0.7')
+  const [inferenceBackendMode, setInferenceBackendMode] = useState('auto')
+  const [inferenceGpuDeviceId, setInferenceGpuDeviceId] = useState('')
+  const [inferenceGpuDeviceName, setInferenceGpuDeviceName] = useState('')
+  const [gpuDevices, setGpuDevices] = useState<any>({ devices: [] })
   const [maxGpuWorkers, setMaxGpuWorkers] = useState('1')
   const [password, setPassword] = useState('')
   const [retentionDays, setRetentionDays] = useState('90')
@@ -69,14 +82,17 @@ export default function SettingsPage() {
     setLoading(true)
     setError('')
     try {
-      const [settings, fetchedCameras, candidates, watch, inference] = await Promise.all([
+      const [settings, fetchedCameras, candidates, watch, inference, devices] = await Promise.all([
         getSettings(),
         getCameras(),
         getScanCandidates().catch(() => ({ videoRoots: [] })),
         getWatchStatus().catch(() => ({})),
         getInferenceStatus().catch(() => null),
+        getGPUDevices().catch(() => ({ devices: [] })),
       ])
-      setFps(String(settings.fps ?? '1'))
+      setFrameExtractionMode(String(settings.frameExtractionMode ?? 'fps'))
+      setFrameIntervalSec(String(settings.frameIntervalSec ?? (settings.fps ? 1 / Number(settings.fps) : 1)))
+      setSeekBatchSize(String(settings.seekBatchSize ?? '4'))
       setSummaryTime(String(settings.summaryTime ?? '08:00'))
       setDetConfidence(String(settings.detectionConfidence ?? '0.5'))
       setFaceConfidence(String(settings.faceConfidence ?? '0.65'))
@@ -85,6 +101,16 @@ export default function SettingsPage() {
       setBodyConfidence(String(settings.bodyConfidence ?? settings.detectionConfidence ?? '0.45'))
       setBodyMinClusterSamples(String(settings.bodyMinClusterSamples ?? '4'))
       setBodyClusterDistanceThreshold(String(settings.bodyClusterDistanceThreshold ?? '0.28'))
+      setDangerZoneConfidence(String(settings.dangerZoneConfidence ?? settings.danger_zone_confidence ?? '0.85'))
+      setFallAspectRatioThreshold(String(settings.fallAspectRatioThreshold ?? settings.fall_aspect_ratio_threshold ?? '1.5'))
+      setFallConfidence(String(settings.fallConfidence ?? settings.fall_confidence ?? '0.65'))
+      setChildAloneConfidence(String(settings.childAloneConfidence ?? settings.child_alone_confidence ?? '0.8'))
+      setStrangerNearChildDistanceRatio(String(settings.strangerNearChildDistanceRatio ?? settings.stranger_near_child_distance_ratio ?? '0.15'))
+      setStrangerNearChildConfidence(String(settings.strangerNearChildConfidence ?? settings.stranger_near_child_confidence ?? '0.7'))
+      setInferenceBackendMode(String(settings.inferenceBackendMode ?? settings.inference_backend_mode ?? 'auto'))
+      setInferenceGpuDeviceId(String(settings.inferenceGpuDeviceId ?? settings.inference_gpu_device_id ?? ''))
+      setInferenceGpuDeviceName(String(settings.inferenceGpuDeviceName ?? settings.inference_gpu_device_name ?? ''))
+      setGpuDevices(devices || { devices: [] })
       setMaxGpuWorkers(String(settings.maxGpuWorkers ?? '1'))
       setPassword(String(settings.password ?? ''))
       setRetentionDays(String(settings.retentionDays ?? '90'))
@@ -112,7 +138,10 @@ export default function SettingsPage() {
     setError('')
     try {
       await saveSettings({
-        fps: Number(fps),
+        fps: Math.max(1, Math.round(1 / Math.max(0.2, Number(frameIntervalSec) || 1))),
+        frame_interval_sec: Number(frameIntervalSec),
+        frame_extraction_mode: frameExtractionMode,
+        seek_batch_size: Number(seekBatchSize),
         summary_time: summaryTime,
         detection_confidence: Number(detConfidence),
         face_confidence: Number(faceConfidence),
@@ -121,6 +150,15 @@ export default function SettingsPage() {
         body_confidence: Number(bodyConfidence),
         body_min_cluster_samples: Number(bodyMinClusterSamples),
         body_cluster_distance_threshold: Number(bodyClusterDistanceThreshold),
+        danger_zone_confidence: Number(dangerZoneConfidence),
+        fall_aspect_ratio_threshold: Number(fallAspectRatioThreshold),
+        fall_confidence: Number(fallConfidence),
+        child_alone_confidence: Number(childAloneConfidence),
+        stranger_near_child_distance_ratio: Number(strangerNearChildDistanceRatio),
+        stranger_near_child_confidence: Number(strangerNearChildConfidence),
+        inference_backend_mode: inferenceBackendMode,
+        inference_gpu_device_id: inferenceGpuDeviceId,
+        inference_gpu_device_name: inferenceGpuDeviceName,
         max_gpu_workers: Number(maxGpuWorkers),
         password,
         retention_days: Number(retentionDays),
@@ -279,9 +317,88 @@ export default function SettingsPage() {
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: 20 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <Panel title="推理后端" icon={<HardDrive size={16} color="var(--accent-blue)" />}>
+            <FormRow label="后端模式">
+              <select value={inferenceBackendMode} onChange={(e) => setInferenceBackendMode(e.target.value)} style={formInput}>
+                <option value="auto">自动检测</option>
+                <option value="mac_coreml">Mac GPU(CoreML/Metal)</option>
+                <option value="nvidia_cuda">NVIDIA GPU(CUDA)</option>
+              </select>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                自动检测会在 Apple Silicon 上使用 CoreML；检测到 NVIDIA 多卡时选择总显存最大的可用显卡。
+              </div>
+            </FormRow>
+            {inferenceBackendMode === 'nvidia_cuda' && (
+              <FormRow label="NVIDIA 显卡">
+                <select
+                  value={inferenceGpuDeviceId}
+                  onChange={(e) => {
+                    const device = (gpuDevices.devices || []).find((item: any) => String(item.id) === e.target.value)
+                    setInferenceGpuDeviceId(e.target.value)
+                    setInferenceGpuDeviceName(device?.name || '')
+                  }}
+                  style={formInput}
+                >
+                  <option value="">自动选择 NVIDIA 显卡</option>
+                  {(gpuDevices.devices || []).filter((device: any) => device.backend === 'nvidia_cuda').map((device: any) => (
+                    <option key={device.id} value={device.id}>
+                      {device.name} · id={device.id} · {device.memoryTotalMb || device.memory_total_mb || 0}MB
+                    </option>
+                  ))}
+                </select>
+              </FormRow>
+            )}
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+              推荐后端：{gpuDevices.recommendedBackend || gpuDevices.recommended_backend || '未知'}
+              {(gpuDevices.recommendedDeviceId || gpuDevices.recommended_device_id) ? ` · 推荐设备 ${gpuDevices.recommendedDeviceId || gpuDevices.recommended_device_id}` : ''}
+              {inferenceStatus?.device ? ` · 当前设备 ${inferenceStatus.device}` : ''}
+            </div>
+          </Panel>
+
           <Panel title="通用配置" icon={<SettingsIcon size={16} color="var(--accent-blue)" />}>
-            <FormRow label="抽帧频率">
-              <input value={fps} onChange={(e) => setFps(e.target.value)} style={formInput} />
+            <FormRow label="抽帧模式">
+              <select value={frameExtractionMode} onChange={(e) => setFrameExtractionMode(e.target.value)} style={formInput}>
+                <option value="fps">按间隔解码抽帧</option>
+                <option value="keyframe">仅关键帧抽帧</option>
+                <option value="seek">按时间点 seek 抽帧</option>
+              </select>
+            </FormRow>
+            <FormRow label="抽帧间隔秒数">
+              <input
+                type="number"
+                min="0.2"
+                max="60"
+                step="0.5"
+                value={frameIntervalSec}
+                disabled={frameExtractionMode === 'keyframe'}
+                onChange={(e) => setFrameIntervalSec(e.target.value)}
+                style={{ ...formInput, opacity: frameExtractionMode === 'keyframe' ? 0.55 : 1 }}
+              />
+              {frameExtractionMode === 'keyframe' && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                  关键帧模式由视频 GOP 决定抽帧密度，此间隔不生效。
+                </div>
+              )}
+              {frameExtractionMode === 'seek' && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                  seek 模式按该间隔逐点抽帧，适合 GOP 较小或全 I 帧录像；长 GOP 视频可能变慢。
+                </div>
+              )}
+            </FormRow>
+            <FormRow label="seek 批大小">
+              <input
+                type="number"
+                min="1"
+                max="16"
+                step="1"
+                value={seekBatchSize}
+                disabled={frameExtractionMode !== 'seek'}
+                onChange={(e) => setSeekBatchSize(e.target.value)}
+                style={{ ...formInput, opacity: frameExtractionMode !== 'seek' ? 0.55 : 1 }}
+              />
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                每个 ffmpeg 进程一次抽取多少个时间点，仅 seek 模式生效。调大可减少进程启动开销，过大可能增加单批延迟；默认 4。
+              </div>
             </FormRow>
             <FormRow label="摘要时间">
               <input type="time" value={summaryTime} onChange={(e) => setSummaryTime(e.target.value)} style={formInput} />
@@ -360,6 +477,63 @@ export default function SettingsPage() {
               step={0.01}
               onChange={setBodyClusterDistanceThreshold}
               help="调高后更容易把相似人形合到同一身份；调低后拆分更细但会出现更多人形候选。修改后需要重新聚合或重新识别。"
+            />
+          </Panel>
+
+          <Panel title="危险事件识别设置" icon={<AlertTriangle size={16} color="var(--accent-orange)" />}>
+            <TunedNumber
+              label="危险区域进入置信度阈值"
+              value={dangerZoneConfidence}
+              min={0.1}
+              max={1}
+              step={0.01}
+              onChange={setDangerZoneConfidence}
+              help="控制危险区域进入事件的输出置信度。修改后需要重新分析视频，已生成事件不会自动改写。"
+            />
+            <TunedNumber
+              label="跌倒/躺倒纵横比阈值"
+              value={fallAspectRatioThreshold}
+              min={1}
+              max={5}
+              step={0.05}
+              onChange={setFallAspectRatioThreshold}
+              help="人形框宽高比超过该值，或低于其倒数时，会被判为跌倒/躺倒候选。调高后更保守，调低后更敏感。"
+            />
+            <TunedNumber
+              label="跌倒/躺倒事件置信度阈值"
+              value={fallConfidence}
+              min={0.1}
+              max={1}
+              step={0.01}
+              onChange={setFallConfidence}
+              help="控制跌倒/躺倒事件的输出置信度。修改后需要重新分析视频。"
+            />
+            <TunedNumber
+              label="儿童独处事件置信度阈值"
+              value={childAloneConfidence}
+              min={0.1}
+              max={1}
+              step={0.01}
+              onChange={setChildAloneConfidence}
+              help="控制儿童独处事件的输出置信度。修改后需要重新分析视频。"
+            />
+            <TunedNumber
+              label="陌生人靠近儿童距离比例阈值"
+              value={strangerNearChildDistanceRatio}
+              min={0.01}
+              max={1}
+              step={0.01}
+              onChange={setStrangerNearChildDistanceRatio}
+              help="按画面宽度比例判断陌生人与儿童是否足够接近。调高后更容易触发，调低后更严格。修改后需要重新分析视频。"
+            />
+            <TunedNumber
+              label="陌生人靠近儿童事件置信度阈值"
+              value={strangerNearChildConfidence}
+              min={0.1}
+              max={1}
+              step={0.01}
+              onChange={setStrangerNearChildConfidence}
+              help="控制陌生人靠近儿童事件的输出置信度。修改后需要重新分析视频。"
             />
           </Panel>
 

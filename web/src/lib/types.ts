@@ -95,6 +95,29 @@ export interface EventItem {
   endOffsetSec?: number;
 }
 
+export interface VideoOverlayBox {
+  detectionId: number;
+  type: "face" | "body" | "event-person" | string;
+  label: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+}
+
+export interface VideoOverlayFrame {
+  frameOffsetSec: number;
+  timestamp: string;
+  boxes: VideoOverlayBox[];
+}
+
+export interface VideoOverlayTimeline {
+  videoFileId: number;
+  mode: "face" | "body" | "event" | string;
+  sourceId: number;
+  coordinateWidth?: number;
+  coordinateHeight?: number;
+  frames: VideoOverlayFrame[];
+}
+
 export type EventType =
   | "danger_zone"
   | "climbing"
@@ -129,6 +152,10 @@ export interface SummaryContent {
   eventTypeCounts: Record<string, number>;
   activityCount: number;
   activityPercent: number;
+  hourlyFaceAppearances: number[];
+  hourlyBodyAppearances: number[];
+  hourlyEvents: number[];
+  hourlyActivity: number[];
 }
 
 export interface DailySummary {

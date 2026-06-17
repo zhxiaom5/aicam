@@ -54,6 +54,14 @@ function parseSummaryContent(content: unknown) {
     parsed = {};
   }
   const value = parsed as Record<string, any>;
+  const hourly = (snakeKey: string, camelKey: string) => {
+    const raw = Array.isArray(value[snakeKey])
+      ? value[snakeKey]
+      : Array.isArray(value[camelKey])
+        ? value[camelKey]
+        : [];
+    return Array.from({ length: 24 }, (_, hour) => Number(raw[hour] || 0));
+  };
   return {
     status: value.status === "empty" ? "empty" : "ready",
     statusMessage:
@@ -111,6 +119,10 @@ function parseSummaryContent(content: unknown) {
         : {},
     activityCount: Number(value.activity_count || value.activityCount || 0),
     activityPercent: Number(value.activity_percent || value.activityPercent || 0),
+    hourlyFaceAppearances: hourly("hourly_face_appearances", "hourlyFaceAppearances"),
+    hourlyBodyAppearances: hourly("hourly_body_appearances", "hourlyBodyAppearances"),
+    hourlyEvents: hourly("hourly_events", "hourlyEvents"),
+    hourlyActivity: hourly("hourly_activity", "hourlyActivity"),
   };
 }
 
@@ -166,6 +178,26 @@ export async function reviewEvent(eventId: number, reviewed = true) {
 export async function getSearchFaces(params: Record<string, string>) {
   const query = new URLSearchParams(params).toString();
   return request<any>(`/search/faces${query ? `?${query}` : ""}`);
+}
+
+export async function getVideoOverlay(
+  videoFileId: number,
+  params: {
+    mode: "face" | "body" | "event";
+    appearanceId?: number;
+    eventId?: number;
+    startOffsetSec?: number;
+    endOffsetSec?: number;
+    scope?: "appearance" | "video";
+  },
+) {
+  const query = new URLSearchParams({ mode: params.mode });
+  if (params.appearanceId) query.set("appearance_id", String(params.appearanceId));
+  if (params.eventId) query.set("event_id", String(params.eventId));
+  if (params.startOffsetSec !== undefined) query.set("start_offset_sec", String(params.startOffsetSec));
+  if (params.endOffsetSec !== undefined) query.set("end_offset_sec", String(params.endOffsetSec));
+  if (params.scope) query.set("scope", params.scope);
+  return request<any>(`/videos/${videoFileId}/overlay?${query.toString()}`);
 }
 
 export async function getBodies(category?: string) {
@@ -273,10 +305,55 @@ export async function getSettings() {
   return request<any>("/settings");
 }
 
+export async function getGPUDevices() {
+  return request<any>("/system/gpu-devices");
+}
+
 export async function getTasks(params: Record<string, string> = {}) {
   const query = new URLSearchParams(params).toString();
-  const data = await request<any[]>(`/tasks${query ? `?${query}` : ""}`);
-  return Array.isArray(data) ? data : [];
+  const data = await request<any>(`/tasks${query ? `?${query}` : ""}`);
+  if (Array.isArray(data)) {
+    return {
+      items: data,
+      total: data.length,
+      limit: Number(params.limit || data.length || 0),
+      offset: Number(params.offset || 0),
+    };
+  }
+  return {
+    items: Array.isArray(data.items) ? data.items : [],
+    total: Number(data.total || 0),
+    limit: Number(data.limit || params.limit || 50),
+    offset: Number(data.offset || params.offset || 0),
+  };
+}
+
+export async function rerunTask(taskId: number) {
+  return request<any>(`/tasks/${taskId}/rerun`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export async function reaggregateTask(taskId: number) {
+  return request<any>(`/tasks/${taskId}/reaggregate`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export async function batchRerunTasks(payload: { cameraIds: number[]; dates: string[] }) {
+  return request<any>("/tasks/batch/rerun", {
+    method: "POST",
+    body: JSON.stringify({ camera_ids: payload.cameraIds, dates: payload.dates }),
+  });
+}
+
+export async function batchReaggregateTasks(payload: { cameraIds: number[]; dates: string[] }) {
+  return request<any>("/tasks/batch/reaggregate", {
+    method: "POST",
+    body: JSON.stringify({ camera_ids: payload.cameraIds, dates: payload.dates }),
+  });
 }
 
 export async function saveSettings(settings: Record<string, unknown>) {

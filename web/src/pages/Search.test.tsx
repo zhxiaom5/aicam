@@ -15,6 +15,7 @@ import SearchPage from "./Search";
 const apiMocks = vi.hoisted(() => ({
   getSearchFaces: vi.fn().mockResolvedValue({ results: [] }),
   getSearchBodies: vi.fn().mockResolvedValue({ results: [] }),
+  getVideoOverlay: vi.fn().mockResolvedValue({ frames: [] }),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -36,6 +37,7 @@ vi.mock("../lib/api", () => ({
     .mockResolvedValue([{ id: 1, name: "山东老家天井2", enabled: true }]),
   getSearchFaces: apiMocks.getSearchFaces,
   getSearchBodies: apiMocks.getSearchBodies,
+  getVideoOverlay: apiMocks.getVideoOverlay,
   toThumbnailUrl: vi.fn((path: string) => path),
 }));
 
@@ -96,6 +98,45 @@ describe("SearchPage", () => {
       expect(screen.getByAltText("张三")).toBeTruthy();
     });
     expect(screen.getByText("持续 5秒 · 2 帧")).toBeTruthy();
+  });
+
+  it("renders unknown body appearances returned by the real search api", async () => {
+    apiMocks.getSearchFaces.mockResolvedValue({ results: [] });
+    apiMocks.getSearchBodies.mockResolvedValue({
+      results: [
+        {
+          id: -1,
+          videoFileId: 18,
+          cameraName: "山东老家天井2",
+          timestamp: "2026-06-16T04:55:46Z",
+          startTime: "2026-06-16T04:55:46Z",
+          endTime: "2026-06-16T04:57:00Z",
+          frameOffsetSec: 34,
+          startOffsetSec: 34,
+          endOffsetSec: 108,
+          fileName: "demo.mp4",
+          durationSec: 74,
+          detectionCount: 3,
+          confidence: 0.65,
+          thumbnailUrl: "/api/thumbnails?path=body-1.jpg",
+          identityLabel: "未识别人形",
+          identityType: "body",
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter>
+        <SearchPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByText("人形搜索"));
+
+    await waitFor(() => {
+      expect(screen.getByText("未识别人形")).toBeTruthy();
+    });
+    expect(screen.getByText("持续 1分14秒 · 3 帧")).toBeTruthy();
   });
 
   it("uses appearance time range when opening the player", async () => {

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Film, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw } from "lucide-react";
 import EventCard from "../components/EventCard";
+import VideoPlayer from "../components/VideoPlayer";
 import { getEvents, reviewEvent } from "../lib/api";
 import type { EventItem } from "../lib/types";
 
@@ -153,17 +154,18 @@ export default function EventsPage() {
                   value={`${Math.round(selectedEvent.startOffsetSec ?? selectedEvent.frameOffsetSec ?? 0)}秒 - ${Math.round(selectedEvent.endOffsetSec ?? selectedEvent.frameOffsetSec ?? 0)}秒`}
                 />
               </div>
-              <div style={{ borderRadius: 10, overflow: "hidden", border: "1px solid var(--border-color)", background: "#0a0a0a", minHeight: 260, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                {selectedEvent.snapshotUrl ? (
-                  <img src={selectedEvent.snapshotUrl} alt="event snapshot" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                ) : (
-                  <div style={{ color: "var(--text-muted)", fontSize: 12 }}>当前事件没有截图</div>
-                )}
-              </div>
-              <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 8, color: "var(--text-muted)", fontSize: 12 }}>
-                <Film size={14} />
-                <span>{selectedEvent.videoFileId ? `已关联录像 #${selectedEvent.videoFileId}` : "当前事件尚未关联具体录像文件"}</span>
-              </div>
+              <VideoPlayer
+                key={`${selectedEvent.id}-${selectedEvent.videoFileId}-${selectedEvent.startOffsetSec ?? selectedEvent.frameOffsetSec ?? 0}`}
+                videoFileId={selectedEvent.videoFileId}
+                videoFile={selectedEvent.fileName}
+                cameraName={selectedEvent.cameraName}
+                timestamp={selectedEvent.startTime}
+                frameOffsetSec={selectedEvent.frameOffsetSec ?? selectedEvent.startOffsetSec ?? 0}
+                startOffsetSec={selectedEvent.startOffsetSec ?? selectedEvent.frameOffsetSec ?? 0}
+                endOffsetSec={selectedEvent.endOffsetSec ?? selectedEvent.startOffsetSec ?? selectedEvent.frameOffsetSec ?? 0}
+                overlayMode="event"
+                overlaySourceId={selectedEvent.id}
+              />
             </>
           ) : (
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>请选择一条事件</div>

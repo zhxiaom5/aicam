@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from .runtime import build_model_status, resolve_model_path
+from .runtime import build_model_status, provider_options, resolve_model_path, selected_backend
 
 
 def nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[int]:
@@ -49,11 +49,11 @@ class CoreMLYOLOBase:
         model_path = resolve_model_path(self.model_name)
         if not model_path.exists():
             raise FileNotFoundError(f"missing model: {model_path}. run scripts/download_models.sh first")
-        self._session = ort.InferenceSession(str(model_path), providers=["CoreMLExecutionProvider"])
+        self._session = ort.InferenceSession(str(model_path), providers=provider_options())
         self._providers = self._session.get_providers()
         self._input_name = self._session.get_inputs()[0].name
-        if not build_model_status(self._providers, "coreml", "").get("ready"):
-            raise RuntimeError(f"expected CoreML primary provider, got {self._providers}")
+        if not build_model_status(self._providers, selected_backend(), "").get("ready"):
+            raise RuntimeError(f"expected GPU primary provider for {selected_backend()}, got {self._providers}")
 
     def _preprocess(self, frame: np.ndarray):
         h, w = frame.shape[:2]
@@ -76,4 +76,4 @@ class CoreMLYOLOBase:
         return boxes
 
     def status(self) -> dict:
-        return build_model_status(self._providers, "coreml", self._last_error)
+        return build_model_status(self._providers, selected_backend(), self._last_error)

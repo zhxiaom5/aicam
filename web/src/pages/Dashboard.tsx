@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Activity, AlertTriangle, Camera, Cpu, HardDrive, RefreshCw, Users, Video } from 'lucide-react'
-import { getCameras, getEvents, getInferenceStatus, getSystemStatus, getTimeline, reviewEvent } from '../lib/api'
+import { getCameras, getEvents, getInferenceStatus, getSearchBodies, getSearchFaces, getSystemStatus, getTimeline, reviewEvent, toThumbnailUrl } from '../lib/api'
 import EventCard from '../components/EventCard'
 
 function Spinner({ label = '加载中...' }: { label?: string }) {
@@ -43,12 +43,16 @@ export default function Dashboard() {
   const [inference, setInference] = useState<any>(null)
   const [cameras, setCameras] = useState<any[]>([])
   const [events, setEvents] = useState<any[]>([])
+  const [recentFaces, setRecentFaces] = useState<any[]>([])
+  const [recentBodies, setRecentBodies] = useState<any[]>([])
   const [timeline, setTimeline] = useState<any[]>([])
   const [loading, setLoading] = useState({
     status: true,
     inference: true,
     cameras: true,
     events: true,
+    faces: true,
+    bodies: true,
     timeline: true,
   })
 
@@ -62,6 +66,8 @@ export default function Dashboard() {
       inference: true,
       cameras: true,
       events: true,
+      faces: true,
+      bodies: true,
       timeline: true,
     })
 
@@ -80,6 +86,16 @@ export default function Dashboard() {
       .catch(() => setEvents([]))
       .finally(() => setLoading((prev) => ({ ...prev, events: false })))
 
+    void getSearchFaces({ page_size: '4' })
+      .then((data) => setRecentFaces(Array.isArray(data?.results) ? data.results : []))
+      .catch(() => setRecentFaces([]))
+      .finally(() => setLoading((prev) => ({ ...prev, faces: false })))
+
+    void getSearchBodies({ page_size: '4' })
+      .then((data) => setRecentBodies(Array.isArray(data?.results) ? data.results : []))
+      .catch(() => setRecentBodies([]))
+      .finally(() => setLoading((prev) => ({ ...prev, bodies: false })))
+
     void getTimeline()
       .then(setTimeline)
       .catch(() => setTimeline([]))
@@ -95,6 +111,30 @@ export default function Dashboard() {
     await reviewEvent(eventId, true)
     setEvents((prev) => prev.map((event) => event.id === eventId ? { ...event, reviewed: true } : event))
   }
+
+  const recentActivities = [
+    ...events.slice(0, 6).map((event) => ({
+      id: `event-${event.id}`,
+      type: 'event' as const,
+      timestamp: event.startTime || '',
+      reviewed: Boolean(event.reviewed),
+      raw: event,
+    })),
+    ...recentFaces.slice(0, 6).map((item) => ({
+      id: `face-${item.id}`,
+      type: 'face' as const,
+      timestamp: item.startTime || item.timestamp || '',
+      reviewed: true,
+      raw: item,
+    })),
+    ...recentBodies.slice(0, 6).map((item) => ({
+      id: `body-${item.id}`,
+      type: 'body' as const,
+      timestamp: item.startTime || item.timestamp || '',
+      reviewed: true,
+      raw: item,
+    })),
+  ].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || ''))).slice(0, 6)
 
   return (
     <div>
@@ -198,29 +238,143 @@ export default function Dashboard() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <AlertTriangle size={16} color="var(--accent-red)" />
-              <span style={{ fontSize: 14, fontWeight: 500 }}>最近事件</span>
+              <span style={{ fontSize: 14, fontWeight: 500 }}>最近活动</span>
             </div>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{loading.events ? '加载中' : `${events.filter((event) => !event.reviewed).length} 个未查看`}</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {loading.events || loading.faces || loading.bodies
+                ? '加载中'
+                : `${events.filter((event) => !event.reviewed).length} 个危险事件未查看`}
+            </span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {loading.events ? (
-              <Spinner label="事件加载中..." />
-            ) : events.length > 0 ? events.slice(0, 4).map((event) => (
-              <EventCard
-                key={event.id}
-                event={event}
-                onReview={() => void handleReview(event.id)}
-                onClick={() => navigate(`/events?event_id=${event.id}`)}
-              />
-            )) : <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>暂无风险事件</div>}
+            {loading.events || loading.faces || loading.bodies ? (
+              <Spinner label="最近活动加载中..." />
+            ) : recentActivities.length > 0 ? recentActivities.map((item) => (
+              item.type === 'event' ? (
+                <EventCard
+                  key={item.id}
+                  event={item.raw}
+                  onReview={() => void handleReview(item.raw.id)}
+                  onClick={() => navigate(`/events?event_id=${item.raw.id}`)}
+                />
+              ) : (
+                <RecentAppearanceCard
+                  key={item.id}
+                  kind={item.type}
+                  item={item.raw}
+                  onClick={() => {
+                    const params = new URLSearchParams()
+                    params.set('mode', item.type)
+                    if (item.raw.cameraName) {
+                      const matchedCamera = cameras.find((camera) => camera.name === item.raw.cameraName)
+                      if (matchedCamera?.id) params.set('camera_id', String(matchedCamera.id))
+                    }
+                    const sourceDate = String(item.raw.startTime || item.raw.timestamp || '')
+                    if (sourceDate) {
+                      const day = sourceDate.slice(0, 10)
+                      params.set('date_from', day)
+                      params.set('date_to', day)
+                    }
+                    navigate(`/search?${params.toString()}`)
+                  }}
+                />
+              )
+            )) : <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>暂无最近活动</div>}
           </div>
           <button onClick={() => navigate('/events')} style={{ ...smallBtn, width: '100%', justifyContent: 'center', marginTop: 12 }}>
-            查看全部事件
+            查看全部危险事件
           </button>
         </div>
       </div>
       </>
     </div>
+  )
+}
+
+function RecentAppearanceCard({
+  kind,
+  item,
+  onClick,
+}: {
+  kind: 'face' | 'body'
+  item: any
+  onClick: () => void
+}) {
+  const accent = kind === 'face' ? 'var(--accent-blue)' : 'var(--accent-green)'
+  const badge = kind === 'face' ? '人脸' : '人形'
+  const timestamp = new Date(item.startTime || item.timestamp || '')
+  const timeLabel = Number.isNaN(timestamp.getTime())
+    ? (item.startTime || item.timestamp || '未记录时间')
+    : `${timestamp.getMonth() + 1}月${timestamp.getDate()}日 ${timestamp.getHours().toString().padStart(2, '0')}:${timestamp.getMinutes().toString().padStart(2, '0')}`
+  const durationSec = Number(item.durationSec || 0)
+  const durationLabel = durationSec > 0 ? `${Math.round(durationSec)}秒` : '瞬时命中'
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{
+        width: '100%',
+        textAlign: 'left',
+        background: 'var(--bg-secondary)',
+        borderRadius: 10,
+        border: `1px solid ${accent}33`,
+        padding: 10,
+        cursor: 'pointer',
+        display: 'grid',
+        gridTemplateColumns: '84px 1fr',
+        gap: 10,
+      }}
+    >
+      <div
+        style={{
+          height: 84,
+          borderRadius: 8,
+          overflow: 'hidden',
+          background: '#0a0a0a',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        {item.thumbnailUrl ? (
+          <img
+            src={toThumbnailUrl(item.thumbnailUrl)}
+            alt={item.identityLabel || item.personLabel || badge}
+            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          />
+        ) : (
+          <Users size={22} color={accent} />
+        )}
+      </div>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+          <span
+            style={{
+              fontSize: 10,
+              fontWeight: 700,
+              color: accent,
+              padding: '2px 6px',
+              borderRadius: 999,
+              background: `${accent}22`,
+            }}
+          >
+            {badge}
+          </span>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            {(Number(item.confidence || 0) * 100).toFixed(0)}%
+          </span>
+        </div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
+          {item.identityLabel || item.personLabel || `未识别${badge}`}
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+          <div>{item.cameraName}</div>
+          <div>{timeLabel} · 持续 {durationLabel}</div>
+          <div>{item.fileName || '未关联录像'}</div>
+        </div>
+      </div>
+    </button>
   )
 }
 

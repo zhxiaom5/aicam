@@ -72,6 +72,40 @@ describe('PersonsPage', () => {
     })
   })
 
+  it('opens a larger face preview when clicking thumbnail', async () => {
+    const { getPersons } = await import('../lib/api')
+    vi.mocked(getPersons).mockResolvedValueOnce([
+      {
+        id: 1,
+        label: '张三',
+        category: 'family',
+        thumbnailUrl: '/api/thumbnails?path=face-1.jpg',
+        faceCount: 5,
+      },
+    ] as any)
+
+    render(
+      <MemoryRouter>
+        <PersonsPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByAltText('张三')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByAltText('张三'))
+
+    await waitFor(() => {
+      expect(screen.getByText('人脸预览')).toBeTruthy()
+      expect(screen.getByAltText('张三 大图')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByText('关闭'))
+    await waitFor(() => {
+      expect(screen.queryByText('人脸预览')).toBeNull()
+    })
+  })
+
   it('navigates to filtered search when clicking 查看录像', async () => {
     const { getPersons } = await import('../lib/api')
     vi.mocked(getPersons).mockResolvedValueOnce([

@@ -57,14 +57,20 @@ func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {
 	if content.Status != "ready" {
 		t.Fatalf("expected ready summary, got %s", content.Status)
 	}
-	if content.FaceAppearanceCount != 1 || content.BodyAppearanceCount != 1 {
-		t.Fatalf("expected 1 face and 1 body appearance, got face=%d body=%d", content.FaceAppearanceCount, content.BodyAppearanceCount)
+	if content.FaceAppearanceCount != 2 || content.BodyAppearanceCount != 1 {
+		t.Fatalf("expected 2 face appearances (1 identified + 1 unknown) and 1 body appearance, got face=%d body=%d", content.FaceAppearanceCount, content.BodyAppearanceCount)
 	}
 	if content.EventTypeCounts["fall"] != 1 {
 		t.Fatalf("expected fall event count 1, got %#v", content.EventTypeCounts)
 	}
-	if len(content.Persons) != 1 || content.Persons[0].Appearances != 1 {
-		t.Fatalf("expected one person summarized from appearances, got %#v", content.Persons)
+	if len(content.Persons) != 2 {
+		t.Fatalf("expected identified + unknown face summary entries, got %#v", content.Persons)
+	}
+	if content.Persons[0].Label != "正正" || content.Persons[0].Appearances != 1 {
+		t.Fatalf("expected first person to be 正正, got %#v", content.Persons[0])
+	}
+	if content.Persons[1].Label != "未识别人脸" || content.Persons[1].Appearances != 1 {
+		t.Fatalf("expected second person to be 未识别人脸, got %#v", content.Persons[1])
 	}
 	if len(content.Bodies) != 1 || content.Bodies[0].Label != "body-11" || content.Bodies[0].Appearances != 1 {
 		t.Fatalf("expected one body summarized from appearances, got %#v", content.Bodies)
@@ -83,6 +89,18 @@ func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {
 	}
 	if content.ActivityCount != 2 {
 		t.Fatalf("expected 2 activity segments, got %d", content.ActivityCount)
+	}
+	if len(content.HourlyFaceAppearances) != 24 || content.HourlyFaceAppearances[19] != 2 {
+		t.Fatalf("expected hourly face appearance at 19, got %#v", content.HourlyFaceAppearances)
+	}
+	if len(content.HourlyBodyAppearances) != 24 || content.HourlyBodyAppearances[19] != 1 {
+		t.Fatalf("expected hourly body appearance at 19, got %#v", content.HourlyBodyAppearances)
+	}
+	if len(content.HourlyEvents) != 24 || content.HourlyEvents[19] != 1 {
+		t.Fatalf("expected hourly event at 19, got %#v", content.HourlyEvents)
+	}
+	if len(content.HourlyActivity) != 24 || content.HourlyActivity[19] != 2 {
+		t.Fatalf("expected hourly activity segments at 19, got %#v", content.HourlyActivity)
 	}
 }
 

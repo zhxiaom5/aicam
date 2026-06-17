@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import { ListTodo, RefreshCw } from 'lucide-react'
-import { getCameras, getTasks } from '../lib/api'
+import { useEffect, useMemo, useState } from 'react'
+import { CheckSquare, ListTodo, RefreshCw, RotateCcw, Square } from 'lucide-react'
+import { batchReaggregateTasks, batchRerunTasks, getCameras, getTasks, reaggregateTask, rerunTask } from '../lib/api'
 
 const statusOptions = [
   { value: '', label: '全部状态' },
@@ -17,12 +17,49 @@ const statusColor: Record<string, string> = {
   error: 'var(--accent-red)',
 }
 
+type TaskItem = {
+  id: number
+  videoFileId: number
+  cameraId: number
+  cameraName: string
+  filePath: string
+  fileName: string
+  videoStartTime?: string
+  taskType: string
+  status: string
+  priority?: number
+  retryCount?: number
+  errorMessage?: string
+  createdAt?: string
+  startedAt?: string
+  completedAt?: string
+  performance?: any
+}
+
+type SelectedTaskMeta = {
+  taskId: number
+  cameraId: number
+  cameraName: string
+  date: string
+}
+
 export default function TasksPage() {
-  const [tasks, setTasks] = useState<any[]>([])
+  const [tasks, setTasks] = useState<TaskItem[]>([])
+  const [totalTasks, setTotalTasks] = useState(0)
   const [cameras, setCameras] = useState<any[]>([])
   const [selectedCamera, setSelectedCamera] = useState('')
   const [selectedStatus, setSelectedStatus] = useState('')
+  const [selectedDate, setSelectedDate] = useState('')
   const [loading, setLoading] = useState(true)
+  const [page, setPage] = useState(1)
+  const [rerunningId, setRerunningId] = useState<number | null>(null)
+  const [reaggregatingId, setReaggregatingId] = useState<number | null>(null)
+  const [selectedTaskMap, setSelectedTaskMap] = useState<Record<number, SelectedTaskMeta>>({})
+  const [batchRunning, setBatchRunning] = useState<'rerun' | 'reaggregate' | ''>('')
+  const [batchDialogMode, setBatchDialogMode] = useState<'rerun' | 'reaggregate' | ''>('')
+  const [batchDialogDates, setBatchDialogDates] = useState<string[]>([])
+  const [batchDialogError, setBatchDialogError] = useState('')
+  const pageSize = 10
 
   useEffect(() => {
     void getCameras().then(setCameras).catch(() => setCameras([]))
@@ -32,30 +69,157 @@ export default function TasksPage() {
     let active = true
     void (async () => {
       setLoading(true)
-      const params: Record<string, string> = { limit: '100' }
-      if (selectedCamera) params.camera_id = selectedCamera
-      if (selectedStatus) params.status = selectedStatus
-      const data = await getTasks(params).catch(() => [])
+      const data = await getTasks(buildTaskParams(selectedCamera, selectedStatus, selectedDate, page, pageSize)).catch(() => ({
+        items: [],
+        total: 0,
+      }))
       if (!active) {
         return
       }
-      setTasks(Array.isArray(data) ? data : [])
+      setTasks(Array.isArray(data.items) ? data.items : [])
+      setTotalTasks(Number(data.total || 0))
       setLoading(false)
     })()
     return () => {
       active = false
     }
-  }, [selectedCamera, selectedStatus])
+  }, [selectedCamera, selectedStatus, selectedDate, page])
+
+  const selectedItems = useMemo(() => Object.values(selectedTaskMap), [selectedTaskMap])
+  const selectedCameraIDs = useMemo(
+    () => Array.from(new Set(selectedItems.map((item) => item.cameraId).filter((id) => id > 0))).sort((a, b) => a - b),
+    [selectedItems],
+  )
+  const selectedCameraNames = useMemo(
+    () => Array.from(new Set(selectedItems.map((item) => item.cameraName).filter(Boolean))),
+    [selectedItems],
+  )
+  const availableBatchDates = useMemo(() => {
+    const dates = Array.from(new Set(selectedItems.map((item) => item.date).filter(Boolean)))
+    dates.sort()
+    return dates
+  }, [selectedItems])
+  const allVisibleSelected = tasks.length > 0 && tasks.every((task) => selectedTaskMap[task.id])
 
   async function loadTasks() {
     setLoading(true)
-    const params: Record<string, string> = { limit: '100' }
-    if (selectedCamera) params.camera_id = selectedCamera
-    if (selectedStatus) params.status = selectedStatus
-    const data = await getTasks(params).catch(() => [])
-    setTasks(Array.isArray(data) ? data : [])
+    const data = await getTasks(buildTaskParams(selectedCamera, selectedStatus, selectedDate, page, pageSize)).catch(() => ({
+      items: [],
+      total: 0,
+    }))
+    const items = Array.isArray(data.items) ? data.items : []
+    setTasks(items)
+    setTotalTasks(Number(data.total || 0))
     setLoading(false)
   }
+
+  async function handleRerun(taskId: number) {
+    setRerunningId(taskId)
+    try {
+      await rerunTask(taskId)
+      await loadTasks()
+    } finally {
+      setRerunningId(null)
+    }
+  }
+
+  async function handleReaggregate(taskId: number) {
+    setReaggregatingId(taskId)
+    try {
+      await reaggregateTask(taskId)
+      await loadTasks()
+    } finally {
+      setReaggregatingId(null)
+    }
+  }
+
+  function setTaskSelected(task: TaskItem, checked: boolean) {
+    const meta = toSelectedTaskMeta(task)
+    setSelectedTaskMap((prev) => {
+      const next = { ...prev }
+      if (checked && meta) {
+        next[task.id] = meta
+      } else {
+        delete next[task.id]
+      }
+      return next
+    })
+  }
+
+  function handleSelectVisible() {
+    setSelectedTaskMap((prev) => {
+      const next = { ...prev }
+      for (const task of tasks) {
+        const meta = toSelectedTaskMeta(task)
+        if (meta) {
+          next[task.id] = meta
+        }
+      }
+      return next
+    })
+  }
+
+  function handleClearSelection() {
+    setSelectedTaskMap({})
+  }
+
+  function openBatchDialog(mode: 'rerun' | 'reaggregate') {
+    if (selectedCameraIDs.length === 0) {
+      return
+    }
+    const defaultDates =
+      selectedDate && availableBatchDates.includes(selectedDate)
+        ? [selectedDate]
+        : availableBatchDates.length > 0
+          ? [availableBatchDates[0]]
+          : selectedDate
+            ? [selectedDate]
+            : []
+    setBatchDialogMode(mode)
+    setBatchDialogDates(defaultDates)
+    setBatchDialogError(defaultDates.length === 0 ? '当前勾选结果中没有可用日期，请先勾选带录像日期的任务。' : '')
+  }
+
+  function closeBatchDialog() {
+    if (batchRunning) {
+      return
+    }
+    setBatchDialogMode('')
+    setBatchDialogDates([])
+    setBatchDialogError('')
+  }
+
+  async function submitBatchAction() {
+    if (!batchDialogMode) return
+    if (selectedCameraIDs.length === 0) {
+      setBatchDialogError('请先勾选至少一个摄像头对应的任务。')
+      return
+    }
+    if (batchDialogDates.length === 0) {
+      setBatchDialogError('请至少选择一个日期。')
+      return
+    }
+    setBatchRunning(batchDialogMode)
+    setBatchDialogError('')
+    try {
+      const payload = { cameraIds: selectedCameraIDs, dates: batchDialogDates }
+      if (batchDialogMode === 'rerun') {
+        await batchRerunTasks(payload)
+      } else {
+        await batchReaggregateTasks(payload)
+      }
+      closeBatchDialog()
+      await loadTasks()
+    } catch (error: any) {
+      setBatchDialogError(error?.message || '批量操作失败')
+    } finally {
+      setBatchRunning('')
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(totalTasks / pageSize))
+  const pageStart = totalTasks === 0 ? 0 : (page - 1) * pageSize + 1
+  const pageEnd = Math.min(totalTasks, page * pageSize)
 
   return (
     <div>
@@ -72,17 +236,52 @@ export default function TasksPage() {
       </div>
 
       <div style={{ ...panelStyle, marginBottom: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <select value={selectedCamera} onChange={(e) => setSelectedCamera(e.target.value)} style={inputStyle}>
+        <select
+          value={selectedCamera}
+          onChange={(e) => {
+            setSelectedCamera(e.target.value)
+            setPage(1)
+          }}
+          style={inputStyle}
+        >
           <option value="">全部摄像头</option>
           {cameras.map((camera: any) => (
             <option key={camera.id} value={camera.id}>{camera.name}</option>
           ))}
         </select>
-        <select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} style={inputStyle}>
+        <select
+          value={selectedStatus}
+          onChange={(e) => {
+            setSelectedStatus(e.target.value)
+            setPage(1)
+          }}
+          style={inputStyle}
+        >
           {statusOptions.map((option) => (
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}
         </select>
+        <input
+          type="date"
+          value={selectedDate}
+          onChange={(e) => {
+            setSelectedDate(e.target.value)
+            setPage(1)
+          }}
+          style={inputStyle}
+        />
+        <button onClick={handleSelectVisible} disabled={tasks.length === 0} style={actionBtn}>
+          <CheckSquare size={14} /> 全部勾选
+        </button>
+        <button onClick={handleClearSelection} disabled={selectedItems.length === 0} style={actionBtn}>
+          <Square size={14} /> 清空勾选
+        </button>
+        <button onClick={() => openBatchDialog('rerun')} disabled={selectedCameraIDs.length === 0 || batchRunning !== ''} style={actionBtn}>
+          <RotateCcw size={14} /> 批量重新检测{selectedCameraIDs.length > 0 ? ` (${selectedCameraIDs.length}个摄像头)` : ''}
+        </button>
+        <button onClick={() => openBatchDialog('reaggregate')} disabled={selectedCameraIDs.length === 0 || batchRunning !== ''} style={actionBtn}>
+          <RotateCcw size={14} /> 批量重新聚合{selectedCameraIDs.length > 0 ? ` (${selectedCameraIDs.length}个摄像头)` : ''}
+        </button>
       </div>
 
       <div style={panelStyle}>
@@ -92,15 +291,47 @@ export default function TasksPage() {
           <div style={emptyState}>当前筛选条件下暂无任务</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+              <span>已勾选 {selectedItems.length} 条任务，归并为 {selectedCameraIDs.length} 个摄像头</span>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  type="checkbox"
+                  aria-label="当前页全选"
+                  checked={allVisibleSelected}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      handleSelectVisible()
+                      return
+                    }
+                    setSelectedTaskMap((prev) => {
+                      const next = { ...prev }
+                      for (const task of tasks) {
+                        delete next[task.id]
+                      }
+                      return next
+                    })
+                  }}
+                />
+                当前页全选
+              </label>
+            </div>
             {tasks.map((task) => (
               <div key={task.id} data-testid="task-row" style={rowStyle}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <div style={{ width: 36, height: 36, borderRadius: 8, background: 'rgba(75,131,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <div style={rowCheckboxStyle}>
+                  <input
+                    type="checkbox"
+                    aria-label={`选择任务-${task.id}`}
+                    checked={Boolean(selectedTaskMap[task.id])}
+                    onChange={(e) => setTaskSelected(task, e.target.checked)}
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <div style={{ width: 36, height: 36, borderRadius: 8, background: 'rgba(75,131,255,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                     <ListTodo size={16} color="var(--accent-blue)" />
                   </div>
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{task.cameraName || '未关联摄像头'}</div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{task.fileName || task.filePath || '未关联文件'}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{task.fileName || task.filePath || '未关联文件'}</div>
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -109,19 +340,196 @@ export default function TasksPage() {
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{task.taskType}</span>
                   <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{task.createdAt || '无创建时间'}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRerun(task.id)}
+                    disabled={rerunningId === task.id}
+                    style={smallActionBtn}
+                    title="清理该录像旧检测结果并重新创建分析任务"
+                  >
+                    <RotateCcw size={13} />
+                    {rerunningId === task.id ? '入队中' : '重新检测'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleReaggregate(task.id)}
+                    disabled={reaggregatingId === task.id}
+                    style={smallActionBtn}
+                    title="保留现有检测结果，按最新聚类参数重建身份与 appearance"
+                  >
+                    <RotateCcw size={13} />
+                    {reaggregatingId === task.id ? '聚合中' : '重新聚合'}
+                  </button>
                 </div>
                 {task.errorMessage && (
                   <div style={{ gridColumn: '1 / -1', fontSize: 12, color: 'var(--accent-red)' }}>
                     {task.errorMessage}
                   </div>
                 )}
+                <PerformanceDetails performance={task.performance} />
               </div>
             ))}
+            <div style={paginationStyle}>
+              <span>共 {totalTasks} 条，当前 {pageStart}-{pageEnd}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button style={pagerBtn} disabled={page <= 1 || loading} onClick={() => setPage((value) => Math.max(1, value - 1))}>
+                  上一页
+                </button>
+                <span>{page} / {totalPages}</span>
+                <button style={pagerBtn} disabled={page >= totalPages || loading} onClick={() => setPage((value) => Math.min(totalPages, value + 1))}>
+                  下一页
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
+
+      {batchDialogMode && (
+        <div style={modalBackdropStyle} onClick={closeBatchDialog}>
+          <div style={modalPanelStyle} onClick={(event) => event.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{batchDialogMode === 'rerun' ? '批量重新检测' : '批量重新聚合'}</h3>
+                <p style={{ margin: '6px 0 0', fontSize: 12, color: 'var(--text-muted)' }}>
+                  已选择 {selectedCameraNames.length} 个摄像头，统一应用同一组日期。
+                </p>
+              </div>
+              <button style={actionBtn} onClick={closeBatchDialog} disabled={batchRunning !== ''}>关闭</button>
+            </div>
+            <div style={{ marginTop: 14, padding: 12, borderRadius: 8, background: 'var(--bg-tertiary)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>摄像头</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {selectedCameraNames.map((name) => (
+                  <span key={name} style={chipStyle}>{name}</span>
+                ))}
+              </div>
+            </div>
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>选择日期</div>
+              {availableBatchDates.length === 0 ? (
+                <div style={modalEmptyStyle}>当前勾选结果里没有可用于批量处理的真实录像日期。</div>
+              ) : (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {availableBatchDates.map((date) => {
+                    const checked = batchDialogDates.includes(date)
+                    return (
+                      <label key={date} style={{ ...dateChipStyle, borderColor: checked ? 'var(--accent-blue)' : 'var(--border-color)' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(event) => {
+                            setBatchDialogDates((prev) => {
+                              if (event.target.checked) {
+                                return Array.from(new Set([...prev, date])).sort()
+                              }
+                              return prev.filter((item) => item !== date)
+                            })
+                          }}
+                        />
+                        {date}
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+            {batchDialogError && <div style={{ marginTop: 12, color: 'var(--accent-red)', fontSize: 12 }}>{batchDialogError}</div>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+              <button style={actionBtn} onClick={closeBatchDialog} disabled={batchRunning !== ''}>取消</button>
+              <button style={primaryBtnStyle} onClick={() => void submitBatchAction()} disabled={batchRunning !== '' || availableBatchDates.length === 0}>
+                {batchRunning === 'rerun' ? '重新检测中...' : batchRunning === 'reaggregate' ? '重新聚合中...' : '确认提交'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
+}
+
+function toSelectedTaskMeta(task: TaskItem): SelectedTaskMeta | null {
+  if (!task.cameraId) {
+    return null
+  }
+  const date = extractDate(task.videoStartTime)
+  if (!date) {
+    return null
+  }
+  return {
+    taskId: task.id,
+    cameraId: task.cameraId,
+    cameraName: task.cameraName || `摄像头-${task.cameraId}`,
+    date,
+  }
+}
+
+function extractDate(value?: string) {
+  if (!value) return ''
+  return value.slice(0, 10)
+}
+
+function buildTaskParams(cameraID: string, status: string, date: string, page: number, pageSize: number) {
+  const params: Record<string, string> = {
+    limit: String(pageSize),
+    offset: String((Math.max(1, page) - 1) * pageSize),
+  }
+  if (cameraID) params.camera_id = cameraID
+  if (status) params.status = status
+  if (date) params.date = date
+  return params
+}
+
+function PerformanceDetails({ performance }: { performance?: any }) {
+  if (!performance || typeof performance !== 'object') {
+    return (
+      <div style={performanceEmptyStyle}>
+        暂无性能数据
+      </div>
+    )
+  }
+  const counts = [
+    `帧 ${metric(performance, 'frames')}`,
+    `人形 ${metric(performance, 'personDetections', 'person_detections')}`,
+    `人脸 ${metric(performance, 'faceDetections', 'face_detections')}`,
+    `姿态 ${metric(performance, 'poseDetections', 'pose_detections')}`,
+    `事件 ${metric(performance, 'events')}`,
+  ].join(' · ')
+  return (
+    <div style={performanceStyle}>
+      <span>总耗时 {formatSeconds(metric(performance, 'wallSeconds', 'wall_seconds'))}</span>
+      <span>速度 {formatSpeed(metric(performance, 'videoSecondsPerSecond', 'video_seconds_per_second'))}</span>
+      <span>最慢 {metricText(performance, 'slowestStage', 'slowest_stage') || '未知'}</span>
+      <span>P95 {formatMS(metric(performance, 'frameP95Ms', 'frame_p95_ms'))}</span>
+      <span>{counts}</span>
+    </div>
+  )
+}
+
+function metric(performance: Record<string, any>, camelKey: string, snakeKey?: string) {
+  return performance[camelKey] ?? (snakeKey ? performance[snakeKey] : undefined) ?? 0
+}
+
+function metricText(performance: Record<string, any>, camelKey: string, snakeKey?: string) {
+  return String(performance[camelKey] ?? (snakeKey ? performance[snakeKey] : '') ?? '')
+}
+
+function formatSeconds(value: any) {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n) || n <= 0) return '-'
+  return `${n.toFixed(1)}s`
+}
+
+function formatSpeed(value: any) {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n) || n <= 0) return '-'
+  return `${n.toFixed(2)}x`
+}
+
+function formatMS(value: any) {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n) || n <= 0) return '-'
+  return `${n.toFixed(1)}ms`
 }
 
 const panelStyle: React.CSSProperties = {
@@ -133,7 +541,7 @@ const panelStyle: React.CSSProperties = {
 
 const rowStyle: React.CSSProperties = {
   display: 'grid',
-  gridTemplateColumns: '1fr auto',
+  gridTemplateColumns: '32px 1fr auto',
   gap: 10,
   alignItems: 'center',
   padding: '12px 14px',
@@ -142,11 +550,46 @@ const rowStyle: React.CSSProperties = {
   background: 'var(--bg-tertiary)',
 }
 
+const rowCheckboxStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+}
+
+const performanceStyle: React.CSSProperties = {
+  gridColumn: '1 / -1',
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: 8,
+  paddingTop: 8,
+  borderTop: '1px solid rgba(148,163,184,0.16)',
+  color: 'var(--text-muted)',
+  fontSize: 11,
+}
+
+const performanceEmptyStyle: React.CSSProperties = {
+  gridColumn: '1 / -1',
+  paddingTop: 8,
+  borderTop: '1px solid rgba(148,163,184,0.16)',
+  color: 'var(--text-muted)',
+  fontSize: 11,
+}
+
 const emptyState: React.CSSProperties = {
   fontSize: 12,
   color: 'var(--text-muted)',
   textAlign: 'center',
   padding: 36,
+}
+
+const paginationStyle: React.CSSProperties = {
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  gap: 12,
+  color: 'var(--text-muted)',
+  fontSize: 12,
+  paddingTop: 8,
 }
 
 const badgeStyle: React.CSSProperties = {
@@ -177,5 +620,72 @@ const actionBtn: React.CSSProperties = {
   background: 'transparent',
   color: 'var(--text-secondary)',
   cursor: 'pointer',
+  fontSize: 12,
+}
+
+const primaryBtnStyle: React.CSSProperties = {
+  ...actionBtn,
+  background: 'rgba(75,131,255,0.18)',
+  color: 'var(--text-primary)',
+  borderColor: 'rgba(75,131,255,0.35)',
+}
+
+const smallActionBtn: React.CSSProperties = {
+  ...actionBtn,
+  padding: '6px 9px',
+  minHeight: 30,
+}
+
+const pagerBtn: React.CSSProperties = {
+  ...actionBtn,
+  padding: '6px 10px',
+  minHeight: 30,
+}
+
+const modalBackdropStyle: React.CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  background: 'rgba(15,23,42,0.55)',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 24,
+  zIndex: 50,
+}
+
+const modalPanelStyle: React.CSSProperties = {
+  width: 'min(680px, 100%)',
+  background: 'var(--bg-secondary)',
+  borderRadius: 12,
+  border: '1px solid var(--border-color)',
+  padding: 18,
+  boxShadow: '0 24px 64px rgba(15,23,42,0.32)',
+}
+
+const modalEmptyStyle: React.CSSProperties = {
+  padding: 16,
+  borderRadius: 8,
+  border: '1px dashed var(--border-color)',
+  color: 'var(--text-muted)',
+  fontSize: 12,
+}
+
+const chipStyle: React.CSSProperties = {
+  padding: '6px 10px',
+  borderRadius: 999,
+  border: '1px solid var(--border-color)',
+  color: 'var(--text-secondary)',
+  fontSize: 12,
+}
+
+const dateChipStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 8,
+  padding: '8px 10px',
+  borderRadius: 8,
+  border: '1px solid var(--border-color)',
+  background: 'var(--bg-tertiary)',
+  color: 'var(--text-secondary)',
   fontSize: 12,
 }

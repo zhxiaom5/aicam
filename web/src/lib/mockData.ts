@@ -354,6 +354,10 @@ export function getDailySummaries(): DailySummary[] {
       eventTypeCounts: { fall: 1 + di },
       activityCount: 30 + Math.floor(Math.random() * 50),
       activityPercent: 30 + Math.floor(Math.random() * 50),
+      hourlyFaceAppearances: Array.from({ length: 24 }, (_, hour) => hour >= 8 && hour <= 20 ? Math.floor(Math.random() * 3) : 0),
+      hourlyBodyAppearances: Array.from({ length: 24 }, (_, hour) => hour >= 8 && hour <= 20 ? Math.floor(Math.random() * 4) : 0),
+      hourlyEvents: Array.from({ length: 24 }, (_, hour) => hour === 10 + di ? 1 + di : 0),
+      hourlyActivity: Array.from({ length: 24 }, (_, hour) => hour >= 8 && hour <= 22 ? Math.floor(Math.random() * 8) : 0),
     },
   }));
 }

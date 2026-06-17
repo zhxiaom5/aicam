@@ -5,6 +5,7 @@ import numpy as np
 from pyserver.models.face_detector import FaceDetector
 from pyserver.models.face_recall import (
     build_face_search_regions,
+    detect_faces_with_person_rois,
     merge_face_detections,
     project_face_detection,
 )
@@ -169,6 +170,42 @@ class FaceRecallTests(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["confidence"], 0.91)
         self.assertEqual(merged[0]["bbox"], [322.0, 152.0, 358.0, 208.0])
+
+    def test_roi_face_recall_uses_batch_detector_with_per_roi_thresholds(self):
+        class BatchFaceDetector:
+            def __init__(self):
+                self.full_frame_calls = 0
+                self.batch_calls = []
+
+            def detect(self, frame, conf_threshold=None):
+                self.full_frame_calls += 1
+                return []
+
+            def detect_batch(self, frames, conf_thresholds=None):
+                self.batch_calls.append((len(frames), list(conf_thresholds or [])))
+                results = []
+                for _ in frames:
+                    results.append([{
+                        "bbox": [4.0, 5.0, 18.0, 22.0],
+                        "keypoints": [[6.0, 8.0]],
+                        "confidence": 0.73,
+                    }])
+                return results
+
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        persons = [{"bbox": [100.0, 40.0, 160.0, 210.0], "confidence": 0.91}]
+        detector = BatchFaceDetector()
+
+        faces = detect_faces_with_person_rois(frame, persons, detector)
+
+        self.assertEqual(detector.full_frame_calls, 1)
+        self.assertEqual(len(detector.batch_calls), 1)
+        batch_size, thresholds = detector.batch_calls[0]
+        self.assertEqual(batch_size, 2)
+        self.assertEqual(thresholds, [0.18, 0.22])
+        self.assertGreaterEqual(len(faces), 1)
+        self.assertGreater(faces[0]["bbox"][0], 90.0)
+        self.assertGreater(faces[0]["bbox"][1], 20.0)
 
 
 if __name__ == "__main__":

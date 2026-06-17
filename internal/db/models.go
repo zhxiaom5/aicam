@@ -95,6 +95,15 @@ type BodyClusterSettings struct {
 	ClusterDistanceThreshold float64 `json:"body_cluster_distance_threshold"`
 }
 
+type DangerRuleSettings struct {
+	DangerZoneConfidence           float64 `json:"danger_zone_confidence"`
+	FallAspectRatioThreshold       float64 `json:"fall_aspect_ratio_threshold"`
+	FallConfidence                 float64 `json:"fall_confidence"`
+	ChildAloneConfidence           float64 `json:"child_alone_confidence"`
+	StrangerNearChildDistanceRatio float64 `json:"stranger_near_child_distance_ratio"`
+	StrangerNearChildConfidence    float64 `json:"stranger_near_child_confidence"`
+}
+
 type IdentityAppearance struct {
 	ID              int     `json:"id"`
 	IdentityType    string  `json:"identity_type"`
@@ -123,6 +132,7 @@ type Event struct {
 	EndTime      string  `json:"end_time"`
 	PersonIDs    string  `json:"person_ids"`
 	DetectionIDs string  `json:"detection_ids"`
+	BBox         string  `json:"bbox"`
 	Confidence   float64 `json:"confidence"`
 	SnapshotPath string  `json:"snapshot_path"`
 	Reviewed     bool    `json:"reviewed"`
@@ -200,21 +210,53 @@ type EventResult struct {
 	EndOffsetSec   float64  `json:"end_offset_sec"`
 }
 
+type VideoOverlayBox struct {
+	DetectionID int       `json:"detection_id"`
+	Type        string    `json:"type"`
+	Label       string    `json:"label"`
+	Confidence  float64   `json:"confidence"`
+	BBox        []float64 `json:"bbox"`
+}
+
+type VideoOverlayFrame struct {
+	FrameOffsetSec float64           `json:"frame_offset_sec"`
+	Timestamp      string            `json:"timestamp"`
+	Boxes          []VideoOverlayBox `json:"boxes"`
+}
+
+type VideoOverlayTimeline struct {
+	VideoFileID      int                 `json:"video_file_id"`
+	Mode             string              `json:"mode"`
+	SourceID         int                 `json:"source_id"`
+	CoordinateWidth  int                 `json:"coordinate_width"`
+	CoordinateHeight int                 `json:"coordinate_height"`
+	Frames           []VideoOverlayFrame `json:"frames"`
+}
+
 type AnalysisTaskResult struct {
-	ID           int    `json:"id"`
-	VideoFileID  int    `json:"video_file_id"`
-	CameraID     int    `json:"camera_id"`
-	CameraName   string `json:"camera_name"`
-	FilePath     string `json:"file_path"`
-	FileName     string `json:"file_name"`
-	TaskType     string `json:"task_type"`
-	Status       string `json:"status"`
-	Priority     int    `json:"priority"`
-	RetryCount   int    `json:"retry_count"`
-	ErrorMessage string `json:"error_message"`
-	CreatedAt    string `json:"created_at"`
-	StartedAt    string `json:"started_at"`
-	CompletedAt  string `json:"completed_at"`
+	ID             int    `json:"id"`
+	VideoFileID    int    `json:"video_file_id"`
+	CameraID       int    `json:"camera_id"`
+	CameraName     string `json:"camera_name"`
+	FilePath       string `json:"file_path"`
+	FileName       string `json:"file_name"`
+	VideoStartTime string `json:"video_start_time"`
+	TaskType       string `json:"task_type"`
+	Status         string `json:"status"`
+	Priority       int    `json:"priority"`
+	RetryCount     int    `json:"retry_count"`
+	ErrorMessage   string `json:"error_message"`
+	CreatedAt      string `json:"created_at"`
+	StartedAt      string `json:"started_at"`
+	CompletedAt    string `json:"completed_at"`
+	Performance    any    `json:"performance"`
+}
+
+type AnalysisTaskPage struct {
+	Items  []AnalysisTaskResult `json:"items"`
+	Total  int                  `json:"total"`
+	Limit  int                  `json:"limit"`
+	Offset int                  `json:"offset"`
 }
 
 type SystemStatus struct {

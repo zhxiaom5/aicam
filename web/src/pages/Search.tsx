@@ -657,6 +657,8 @@ export default function SearchPage() {
               frameOffsetSec={selectedResult.frameOffsetSec}
               startOffsetSec={selectedResult.startOffsetSec}
               endOffsetSec={selectedResult.endOffsetSec}
+              overlayMode={selectedResult.identityType === "body" ? "body" : "face"}
+              overlaySourceId={selectedResult.appearanceId}
               onClose={() => setSelectedResult(null)}
             />
             {/* Event info */}

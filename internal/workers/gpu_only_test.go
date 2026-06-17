@@ -113,3 +113,17 @@ func TestScannerRejectsNewTasksWhenAnalysisGateFails(t *testing.T) {
 		t.Fatalf("expected no videos indexed when gate fails, got %d", videos)
 	}
 }
+
+func TestValidateGPUOnlyAcceptsCUDA(t *testing.T) {
+	err := ValidateGPUOnly(fakeStatusClient{status: &sidecar.StatusResult{
+		Ready: true,
+		GPU:   true,
+		Mode:  "cuda",
+		Models: map[string]sidecar.ModelStatus{
+			"person_detector": {Ready: true, GPU: true, Mode: "cuda", Backend: "cuda", DeviceID: "1"},
+		},
+	}})
+	if err != nil {
+		t.Fatalf("expected CUDA status to pass GPU-only gate, got %v", err)
+	}
+}

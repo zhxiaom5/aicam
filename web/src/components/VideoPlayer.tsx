@@ -1,5 +1,7 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Play, Pause, SkipBack, SkipForward, Volume2, Maximize, Clock } from 'lucide-react'
+import { getVideoOverlay } from '../lib/api'
+import type { VideoOverlayFrame } from '../lib/types'
 
 interface VideoPlayerProps {
   videoFileId?: number
@@ -9,20 +11,127 @@ interface VideoPlayerProps {
   frameOffsetSec: number
   startOffsetSec?: number
   endOffsetSec?: number
+  overlayMode?: 'face' | 'body' | 'event'
+  overlaySourceId?: number
   onClose?: () => void
 }
 
-export default function VideoPlayer({ videoFileId, videoFile, cameraName, timestamp, frameOffsetSec, startOffsetSec, endOffsetSec, onClose }: VideoPlayerProps) {
+export default function VideoPlayer({ videoFileId, videoFile, cameraName, timestamp, frameOffsetSec, startOffsetSec, endOffsetSec, overlayMode, overlaySourceId, onClose }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const surfaceRef = useRef<HTMLDivElement | null>(null)
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [error, setError] = useState(() => videoFileId ? '' : '当前检索结果没有关联可播放录像')
+  const [overlayState, setOverlayState] = useState<{ key: string; frames: VideoOverlayFrame[]; coordinateWidth: number; coordinateHeight: number }>({
+    key: '',
+    frames: [],
+    coordinateWidth: 0,
+    coordinateHeight: 0,
+  })
+  const [videoViewport, setVideoViewport] = useState(() => ({
+    scale: 0,
+    width: 0,
+    height: 0,
+    offsetX: 0,
+    offsetY: 0,
+    surfaceWidth: 1,
+    surfaceHeight: 1,
+  }))
 
   const streamURL = useMemo(() => {
     if (!videoFileId) return ''
     return `/api/videos/${videoFileId}/stream`
   }, [videoFileId])
+  const overlayKey = `${videoFileId || 0}:${overlayMode || ''}:${overlaySourceId || 0}:${startOffsetSec ?? ''}:${endOffsetSec ?? ''}`
+
+  useEffect(() => {
+    if (!videoFileId || !overlayMode || !overlaySourceId) {
+      return
+    }
+    let active = true
+    void getVideoOverlay(videoFileId, {
+      mode: overlayMode,
+      appearanceId: overlayMode === 'event' ? undefined : overlaySourceId,
+      eventId: overlayMode === 'event' ? overlaySourceId : undefined,
+      startOffsetSec,
+      endOffsetSec,
+      scope: overlayMode === 'event' ? 'appearance' : 'video',
+    })
+      .then((payload) => {
+        if (!active) return
+        setOverlayState({
+          key: overlayKey,
+          frames: Array.isArray(payload?.frames) ? payload.frames : [],
+          coordinateWidth: Number(payload?.coordinate_width || payload?.coordinateWidth || 0),
+          coordinateHeight: Number(payload?.coordinate_height || payload?.coordinateHeight || 0),
+        })
+      })
+      .catch(() => {
+        if (!active) return
+        setOverlayState({ key: overlayKey, frames: [], coordinateWidth: 0, coordinateHeight: 0 })
+      })
+    return () => {
+      active = false
+    }
+  }, [videoFileId, overlayMode, overlaySourceId, startOffsetSec, endOffsetSec, overlayKey])
+
+  useEffect(() => {
+    const syncViewport = () => {
+      const video = videoRef.current
+      if (!video) return
+      const naturalWidth = Number(video.videoWidth || 0)
+      const naturalHeight = Number(video.videoHeight || 0)
+      const clientWidth = Number(video.clientWidth || surfaceRef.current?.clientWidth || 0)
+      const clientHeight = Number(video.clientHeight || surfaceRef.current?.clientHeight || 0)
+      if (naturalWidth <= 0 || naturalHeight <= 0 || clientWidth <= 0 || clientHeight <= 0) {
+        setVideoViewport((prev) => (
+          prev.scale === 0 &&
+          prev.surfaceWidth === Math.max(clientWidth, 1) &&
+          prev.surfaceHeight === Math.max(clientHeight, 1)
+        ) ? prev : {
+          scale: 0,
+          width: 0,
+          height: 0,
+          offsetX: 0,
+          offsetY: 0,
+          surfaceWidth: Math.max(clientWidth, 1),
+          surfaceHeight: Math.max(clientHeight, 1),
+        })
+        return
+      }
+      const scale = Math.min(clientWidth / naturalWidth, clientHeight / naturalHeight)
+      const width = naturalWidth * scale
+      const height = naturalHeight * scale
+      const next = {
+        scale,
+        width,
+        height,
+        offsetX: (clientWidth - width) / 2,
+        offsetY: (clientHeight - height) / 2,
+        surfaceWidth: clientWidth,
+        surfaceHeight: clientHeight,
+      }
+      setVideoViewport((prev) => (
+        prev.scale === next.scale &&
+        prev.width === next.width &&
+        prev.height === next.height &&
+        prev.offsetX === next.offsetX &&
+        prev.offsetY === next.offsetY &&
+        prev.surfaceWidth === next.surfaceWidth &&
+        prev.surfaceHeight === next.surfaceHeight
+      ) ? prev : next)
+    }
+
+    syncViewport()
+    if (typeof ResizeObserver !== 'undefined' && surfaceRef.current) {
+      const observer = new ResizeObserver(() => syncViewport())
+      observer.observe(surfaceRef.current)
+      return () => observer.disconnect()
+    }
+    window.addEventListener('resize', syncViewport)
+    return () => window.removeEventListener('resize', syncViewport)
+  }, [])
 
   async function togglePlay() {
     const video = videoRef.current
@@ -63,6 +172,36 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
   const trackMax = duration || Math.max(highlightEnd, frameOffsetSec, 1)
   const highlightLeftPct = trackMax > 0 ? (highlightStart / trackMax) * 100 : 0
   const highlightWidthPct = trackMax > 0 ? (Math.max(0, highlightEnd - highlightStart) / trackMax) * 100 : 0
+  const isWithinHitRange = currentTime >= highlightStart && currentTime <= highlightEnd
+  const activeOverlayFrame = useMemo(() => {
+    if (!isWithinHitRange) return null
+    const overlayFrames = overlayState.key === overlayKey ? overlayState.frames : []
+    if (!overlayFrames.length) return null
+    let currentIndex = -1
+    for (let index = 0; index < overlayFrames.length; index += 1) {
+      const frame = overlayFrames[index]
+      if (frame.frameOffsetSec <= currentTime) {
+        currentIndex = index
+        continue
+      }
+      break
+    }
+    if (currentIndex < 0) return null
+
+    const current = overlayFrames[currentIndex]
+    const next = overlayFrames[currentIndex + 1]
+    const maxInterpolationGapSec = 15
+    const maxHoldSec = 3
+    if (!next) {
+      return currentTime - current.frameOffsetSec <= maxHoldSec ? current : null
+    }
+    const gap = next.frameOffsetSec - current.frameOffsetSec
+    if (gap <= 0 || gap > maxInterpolationGapSec) {
+      return currentTime - current.frameOffsetSec <= maxHoldSec ? current : null
+    }
+    const ratio = Math.max(0, Math.min(1, (currentTime - current.frameOffsetSec) / gap))
+    return interpolateOverlayFrame(current, next, ratio)
+  }, [currentTime, isWithinHitRange, overlayKey, overlayState.frames, overlayState.key])
 
   return (
     <div style={{
@@ -73,7 +212,7 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
         aspectRatio: '16/9', background: '#05070b',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         position: 'relative',
-      }}>
+      }} ref={surfaceRef}>
         {streamURL ? (
           <video
             key={streamURL}
@@ -93,6 +232,22 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
               if (targetTime > 0) {
                 video.currentTime = targetTime
                 setCurrentTime(targetTime)
+              }
+              const naturalWidth = Number(video.videoWidth || 0)
+              const naturalHeight = Number(video.videoHeight || 0)
+              const clientWidth = Number(video.clientWidth || surfaceRef.current?.clientWidth || 0)
+              const clientHeight = Number(video.clientHeight || surfaceRef.current?.clientHeight || 0)
+              if (naturalWidth > 0 && naturalHeight > 0 && clientWidth > 0 && clientHeight > 0) {
+                const scale = Math.min(clientWidth / naturalWidth, clientHeight / naturalHeight)
+                setVideoViewport({
+                  scale,
+                  width: naturalWidth * scale,
+                  height: naturalHeight * scale,
+                  offsetX: (clientWidth - naturalWidth * scale) / 2,
+                  offsetY: (clientHeight - naturalHeight * scale) / 2,
+                  surfaceWidth: clientWidth,
+                  surfaceHeight: clientHeight,
+                })
               }
             }}
             onTimeUpdate={() => {
@@ -114,6 +269,73 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
           />
         ) : (
           <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>暂无可播放录像</div>
+        )}
+
+        {activeOverlayFrame && videoViewport.scale > 0 && (
+          <svg
+            data-testid="video-overlay"
+            style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+            viewBox={`0 0 ${Math.max(videoViewport.surfaceWidth, 1)} ${Math.max(videoViewport.surfaceHeight, 1)}`}
+            preserveAspectRatio="none"
+          >
+            {activeOverlayFrame.boxes.map((box) => {
+              const color = overlayColor(box.type)
+              const coordWidth = overlayState.key === overlayKey && overlayState.coordinateWidth > 0 ? overlayState.coordinateWidth : 1280
+              const coordHeight = overlayState.key === overlayKey && overlayState.coordinateHeight > 0 ? overlayState.coordinateHeight : 720
+              const overlayScale = Math.min(videoViewport.surfaceWidth / coordWidth, videoViewport.surfaceHeight / coordHeight)
+              const overlayWidth = coordWidth * overlayScale
+              const overlayHeight = coordHeight * overlayScale
+              const overlayOffsetX = (videoViewport.surfaceWidth - overlayWidth) / 2
+              const overlayOffsetY = (videoViewport.surfaceHeight - overlayHeight) / 2
+              const rawX = overlayOffsetX + box.bbox[0] * overlayScale
+              const rawY = overlayOffsetY + box.bbox[1] * overlayScale
+              const rawWidth = Math.max(1, (box.bbox[2] - box.bbox[0]) * overlayScale)
+              const rawHeight = Math.max(1, (box.bbox[3] - box.bbox[1]) * overlayScale)
+              const minBoxSize = box.type === 'face' ? 28 : 18
+              const width = Math.max(minBoxSize, rawWidth)
+              const height = Math.max(minBoxSize, rawHeight)
+              const x = Math.max(overlayOffsetX, rawX - Math.max(0, width - rawWidth) / 2)
+              const y = Math.max(overlayOffsetY, rawY - Math.max(0, height - rawHeight) / 2)
+              const shortLabel = box.label.length > 18 ? `${box.label.slice(0, 15)}...` : box.label
+              const label = `${shortLabel} ${Math.round(box.confidence * 100)}%`
+              const labelWidth = Math.min(150, Math.max(56, label.length * 7 + 16))
+              const labelY = y >= 24 ? y - 24 : Math.min(videoViewport.surfaceHeight - 22, y + height + 4)
+              return (
+                <g key={box.detectionId} data-testid={`overlay-box-${box.detectionId}`}>
+                  <rect
+                    x={x}
+                    y={y}
+                    width={width}
+                    height={height}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth="2.5"
+                    rx="4"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <rect
+                    x={x}
+                    y={labelY}
+                    width={labelWidth}
+                    height="20"
+                    rx="4"
+                    fill={color}
+                    opacity="0.88"
+                  />
+                  <text
+                    x={x + 8}
+                    y={labelY + 14}
+                    fill="#fff"
+                    fontSize="12"
+                    fontWeight="600"
+                    data-testid={`overlay-label-${box.detectionId}`}
+                  >
+                    {label}
+                  </text>
+                </g>
+              )
+            })}
+          </svg>
         )}
 
         <div style={{
@@ -203,7 +425,10 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'monospace', marginLeft: 8 }}>
               {formatTime(currentTime)} / {formatTime(duration)}
             </span>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span
+              data-testid="hit-range-text"
+              style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 700 }}
+            >
               命中区间 {formatTime(highlightStart)} - {formatTime(highlightEnd)}
             </span>
           </div>
@@ -223,6 +448,50 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
       </div>
     </div>
   )
+}
+
+function overlayColor(type: string) {
+  switch (type) {
+    case 'face':
+      return '#4b83ff'
+    case 'body':
+      return '#22c7a8'
+    case 'event-person':
+      return '#f97316'
+    default:
+      return '#e5e7eb'
+  }
+}
+
+function interpolateOverlayFrame(current: VideoOverlayFrame, next: VideoOverlayFrame, ratio: number): VideoOverlayFrame {
+  const nextByTypeAndLabel = new Map<string, typeof next.boxes[number][]>()
+  for (const box of next.boxes) {
+    const key = `${box.type}:${box.label}`
+    const boxes = nextByTypeAndLabel.get(key) || []
+    boxes.push(box)
+    nextByTypeAndLabel.set(key, boxes)
+  }
+  const boxes = current.boxes.map((box, index) => {
+    const key = `${box.type}:${box.label}`
+    const candidates = nextByTypeAndLabel.get(key) || []
+    const target = candidates.shift() || next.boxes[index]
+    if (!target) return box
+    return {
+      ...box,
+      confidence: box.confidence + (target.confidence - box.confidence) * ratio,
+      bbox: [
+        box.bbox[0] + (target.bbox[0] - box.bbox[0]) * ratio,
+        box.bbox[1] + (target.bbox[1] - box.bbox[1]) * ratio,
+        box.bbox[2] + (target.bbox[2] - box.bbox[2]) * ratio,
+        box.bbox[3] + (target.bbox[3] - box.bbox[3]) * ratio,
+      ] as [number, number, number, number],
+    }
+  })
+  return {
+    frameOffsetSec: current.frameOffsetSec + (next.frameOffsetSec - current.frameOffsetSec) * ratio,
+    timestamp: current.timestamp,
+    boxes,
+  }
 }
 
 const btnStyle: React.CSSProperties = {

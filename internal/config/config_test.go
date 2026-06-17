@@ -25,6 +25,15 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Analysis.FPS != 1 {
 		t.Errorf("expected fps 1, got %d", cfg.Analysis.FPS)
 	}
+	if cfg.Analysis.FrameIntervalSec != 1 {
+		t.Errorf("expected frame_interval_sec 1, got %f", cfg.Analysis.FrameIntervalSec)
+	}
+	if cfg.Analysis.FrameExtractionMode != "fps" {
+		t.Errorf("expected frame_extraction_mode fps, got %s", cfg.Analysis.FrameExtractionMode)
+	}
+	if cfg.Analysis.SeekBatchSize != 4 {
+		t.Errorf("expected seek_batch_size 4, got %d", cfg.Analysis.SeekBatchSize)
+	}
 	if cfg.Sidecar.Port != 9090 {
 		t.Errorf("expected sidecar port 9090, got %d", cfg.Sidecar.Port)
 	}
@@ -44,6 +53,9 @@ surveillance:
   video_root: "/custom/path"
 analysis:
   fps: 5
+  frame_interval_sec: 2
+  frame_extraction_mode: keyframe
+  seek_batch_size: 8
 sidecar:
   port: 9091
   max_restarts: 5
@@ -66,6 +78,15 @@ storage:
 	}
 	if cfg.Analysis.FPS != 5 {
 		t.Errorf("expected fps 5, got %d", cfg.Analysis.FPS)
+	}
+	if cfg.Analysis.FrameExtractionMode != "keyframe" {
+		t.Errorf("expected frame_extraction_mode keyframe, got %s", cfg.Analysis.FrameExtractionMode)
+	}
+	if cfg.Analysis.FrameIntervalSec != 2 {
+		t.Errorf("expected frame_interval_sec 2, got %f", cfg.Analysis.FrameIntervalSec)
+	}
+	if cfg.Analysis.SeekBatchSize != 8 {
+		t.Errorf("expected seek_batch_size 8, got %d", cfg.Analysis.SeekBatchSize)
 	}
 	if cfg.Sidecar.Port != 9091 {
 		t.Errorf("expected sidecar port 9091, got %d", cfg.Sidecar.Port)

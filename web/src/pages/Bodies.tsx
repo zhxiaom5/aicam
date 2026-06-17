@@ -9,6 +9,7 @@ import {
   PersonStanding,
   Unlink2,
   Video,
+  X,
 } from "lucide-react";
 import {
   getBodies,
@@ -55,10 +56,22 @@ export default function BodiesPage() {
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [previewBody, setPreviewBody] = useState<any | null>(null);
 
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (!previewBody) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setPreviewBody(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [previewBody]);
 
   async function load() {
     const [bodyData, personData, settings] = await Promise.all([
@@ -172,7 +185,9 @@ export default function BodiesPage() {
         }}
       >
         {filtered.length > 0 ? (
-          filtered.map((body) => (
+          filtered.map((body) => {
+            const thumbnailUrl = body.thumbnailPath ? toThumbnailUrl(body.thumbnailPath) : "";
+            return (
             <div key={body.id} style={panelStyle}>
               <div
                 style={{
@@ -183,19 +198,33 @@ export default function BodiesPage() {
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  {body.thumbnailPath ? (
-                    <img
-                      src={toThumbnailUrl(body.thumbnailPath)}
-                      alt={body.label}
+                  {thumbnailUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewBody({ ...body, thumbnailUrl })}
+                      aria-label={`预览 ${body.label}`}
                       style={{
-                        width: 40,
-                        height: 40,
+                        padding: 0,
+                        border: 0,
+                        background: "transparent",
+                        cursor: "zoom-in",
                         borderRadius: 10,
-                        objectFit: "cover",
-                        border: "1px solid var(--border-color)",
-                        background: "#0a0a0a",
                       }}
-                    />
+                    >
+                      <img
+                        src={thumbnailUrl}
+                        alt={body.label}
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 10,
+                          objectFit: "cover",
+                          border: "1px solid var(--border-color)",
+                          background: "#0a0a0a",
+                          display: "block",
+                        }}
+                      />
+                    </button>
                   ) : (
                     <div
                       style={{
@@ -254,6 +283,15 @@ export default function BodiesPage() {
                 <button onClick={() => openSearch(body.id)} style={actionBtn}>
                   <Video size={14} /> 查看录像
                 </button>
+                {thumbnailUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewBody({ ...body, thumbnailUrl })}
+                    style={actionBtn}
+                  >
+                    <PersonStanding size={14} /> 查看大图
+                  </button>
+                )}
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
                     defaultValue={body.label}
@@ -341,7 +379,7 @@ export default function BodiesPage() {
                 onSelectDate={(date) => openSearchByDate(body.id, date)}
               />
             </div>
-          ))
+          )})
         ) : (
           <div style={{ ...panelStyle, color: "var(--text-muted)" }}>
             <div
@@ -359,6 +397,57 @@ export default function BodiesPage() {
           </div>
         )}
       </div>
+      {previewBody && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="人形预览"
+          onClick={() => setPreviewBody(null)}
+          style={modalOverlayStyle}
+        >
+          <div
+            onClick={(event) => event.stopPropagation()}
+            style={modalContentStyle}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                marginBottom: 12,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>人形预览</div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                  {previewBody.label} · {previewBody.appearanceCount || 0} 次出现
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewBody(null)}
+                style={smallBtn}
+              >
+                <X size={14} />
+                关闭
+              </button>
+            </div>
+            <div style={previewImageFrameStyle}>
+              <img
+                src={previewBody.thumbnailUrl}
+                alt={`${previewBody.label} 大图`}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "70vh",
+                  objectFit: "contain",
+                  borderRadius: 10,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -396,9 +485,43 @@ const smallBtn: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  width: 34,
+  minWidth: 34,
   borderRadius: 6,
   border: "1px solid var(--border-color)",
   background: "transparent",
   color: "var(--text-secondary)",
+  gap: 6,
+  padding: "7px 9px",
+  cursor: "pointer",
+};
+
+const modalOverlayStyle: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 50,
+  background: "rgba(0,0,0,0.72)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: 24,
+};
+
+const modalContentStyle: React.CSSProperties = {
+  width: "min(760px, 96vw)",
+  borderRadius: 12,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-secondary)",
+  padding: 16,
+  boxShadow: "0 24px 80px rgba(0,0,0,0.45)",
+};
+
+const previewImageFrameStyle: React.CSSProperties = {
+  minHeight: 360,
+  borderRadius: 10,
+  border: "1px solid var(--border-color)",
+  background: "#05070b",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  overflow: "hidden",
 };

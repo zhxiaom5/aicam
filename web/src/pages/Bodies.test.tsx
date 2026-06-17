@@ -70,6 +70,42 @@ describe("BodiesPage", () => {
     });
   });
 
+  it("opens a larger body preview when clicking thumbnail", async () => {
+    const { getBodies } = await import("../lib/api");
+    vi.mocked(getBodies).mockResolvedValueOnce([
+      {
+        id: 1,
+        label: "Body-1",
+        category: "unknown",
+        thumbnailPath: "body-1.jpg",
+        appearanceCount: 3,
+        linkedFacePersonId: null,
+        linkedFaceLabel: "",
+      },
+    ] as any);
+
+    render(
+      <MemoryRouter>
+        <BodiesPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByAltText("Body-1")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByAltText("Body-1"));
+
+    await waitFor(() => {
+      expect(screen.getByText("人形预览")).toBeTruthy();
+      expect(screen.getByAltText("Body-1 大图")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("关闭"));
+    await waitFor(() => {
+      expect(screen.queryByText("人形预览")).toBeNull();
+    });
+  });
+
   it("uses category options from settings", async () => {
     const { getBodies } = await import("../lib/api");
     vi.mocked(getBodies).mockResolvedValueOnce([

@@ -90,17 +90,21 @@ func (w *SummaryWorker) queryCamera(id int) *db.Camera {
 }
 
 type summaryContent struct {
-	Status              string         `json:"status"`
-	StatusMessage       string         `json:"status_message"`
-	Persons             []personEntry  `json:"persons"`
-	Bodies              []personEntry  `json:"bodies"`
-	DangerEvents        []eventEntry   `json:"danger_events"`
-	FaceAppearanceCount int            `json:"face_appearance_count"`
-	BodyAppearanceCount int            `json:"body_appearance_count"`
-	EventCount          int            `json:"event_count"`
-	EventTypeCounts     map[string]int `json:"event_type_counts"`
-	ActivityCount       int            `json:"activity_count"`
-	ActivityPercent     float64        `json:"activity_percent"`
+	Status                string         `json:"status"`
+	StatusMessage         string         `json:"status_message"`
+	Persons               []personEntry  `json:"persons"`
+	Bodies                []personEntry  `json:"bodies"`
+	DangerEvents          []eventEntry   `json:"danger_events"`
+	FaceAppearanceCount   int            `json:"face_appearance_count"`
+	BodyAppearanceCount   int            `json:"body_appearance_count"`
+	EventCount            int            `json:"event_count"`
+	EventTypeCounts       map[string]int `json:"event_type_counts"`
+	ActivityCount         int            `json:"activity_count"`
+	ActivityPercent       float64        `json:"activity_percent"`
+	HourlyFaceAppearances []int          `json:"hourly_face_appearances"`
+	HourlyBodyAppearances []int          `json:"hourly_body_appearances"`
+	HourlyEvents          []int          `json:"hourly_events"`
+	HourlyActivity        []int          `json:"hourly_activity"`
 }
 
 const activitySegmentGap = 10 * time.Second
@@ -138,6 +142,7 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 	}
 
 	activityCount := countActivitySegments(conn, cam.ID, date)
+	hourlyActivity := countHourlyActivitySegments(conn, cam.ID, date)
 
 	// Count events
 	var evtCount int
@@ -170,6 +175,15 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 			persons = append(persons, pe)
 		}
 	}
+	unknownFaces, err := w.db.GetUnknownAppearanceSummaries("face", cam.ID, date)
+	if err == nil && len(unknownFaces) > 0 {
+		persons = append(persons, personEntry{
+			Label:       "未识别人脸",
+			Category:    "unknown",
+			Appearances: len(unknownFaces),
+			TimeRanges:  collectSummaryTimeRanges(unknownFaces),
+		})
+	}
 
 	bodyRows, err := conn.Query(
 		`SELECT b.label, b.category, COUNT(*) as cnt,
@@ -192,6 +206,15 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 			bodies = append(bodies, body)
 		}
 	}
+	unknownBodies, err := w.db.GetUnknownAppearanceSummaries("body", cam.ID, date)
+	if err == nil && len(unknownBodies) > 0 {
+		bodies = append(bodies, personEntry{
+			Label:       "未识别人形",
+			Category:    "unknown",
+			Appearances: len(unknownBodies),
+			TimeRanges:  collectSummaryTimeRanges(unknownBodies),
+		})
+	}
 
 	var faceAppearanceCount int
 	if err := conn.QueryRow(
@@ -199,6 +222,11 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 		cam.ID, date).Scan(&faceAppearanceCount); err != nil {
 		faceAppearanceCount = 0
 	}
+	faceAppearanceCount += len(unknownFaces)
+	hourlyFaceAppearances := countHourlyRows(conn,
+		"SELECT CAST(strftime('%H', start_time) AS INTEGER), COUNT(*) FROM identity_appearances WHERE identity_type = 'face' AND camera_id = ? AND date(start_time) = ? GROUP BY 1",
+		cam.ID, date)
+	addUnknownHourlyCounts(hourlyFaceAppearances, unknownFaces)
 
 	var bodyAppearanceCount int
 	if err := conn.QueryRow(
@@ -206,6 +234,11 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 		cam.ID, date).Scan(&bodyAppearanceCount); err != nil {
 		bodyAppearanceCount = 0
 	}
+	bodyAppearanceCount += len(unknownBodies)
+	hourlyBodyAppearances := countHourlyRows(conn,
+		"SELECT CAST(strftime('%H', start_time) AS INTEGER), COUNT(*) FROM identity_appearances WHERE identity_type = 'body' AND camera_id = ? AND date(start_time) = ? GROUP BY 1",
+		cam.ID, date)
+	addUnknownHourlyCounts(hourlyBodyAppearances, unknownBodies)
 
 	eventTypeCounts := map[string]int{}
 	var dangerEvents []eventEntry
@@ -229,6 +262,9 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 			dangerEvents = append(dangerEvents, entry)
 		}
 	}
+	hourlyEvents := countHourlyRows(conn,
+		"SELECT CAST(strftime('%H', start_time) AS INTEGER), COUNT(*) FROM events WHERE camera_id = ? AND date(start_time) = ? GROUP BY 1",
+		cam.ID, date)
 
 	// If no data and no videos for this camera/date, skip summary generation.
 	if detCount == 0 && evtCount == 0 && len(persons) == 0 && bodyAppearanceCount == 0 && videoCount == 0 {
@@ -236,16 +272,20 @@ func (w *SummaryWorker) buildSummary(date string, cam db.Camera) (*db.DailySumma
 	}
 
 	content := summaryContent{
-		Status:              "ready",
-		StatusMessage:       "已生成真实摘要",
-		Persons:             persons,
-		Bodies:              bodies,
-		DangerEvents:        dangerEvents,
-		FaceAppearanceCount: faceAppearanceCount,
-		BodyAppearanceCount: bodyAppearanceCount,
-		EventCount:          evtCount,
-		EventTypeCounts:     eventTypeCounts,
-		ActivityCount:       activityCount,
+		Status:                "ready",
+		StatusMessage:         "已生成真实摘要",
+		Persons:               persons,
+		Bodies:                bodies,
+		DangerEvents:          dangerEvents,
+		FaceAppearanceCount:   faceAppearanceCount,
+		BodyAppearanceCount:   bodyAppearanceCount,
+		EventCount:            evtCount,
+		EventTypeCounts:       eventTypeCounts,
+		ActivityCount:         activityCount,
+		HourlyFaceAppearances: hourlyFaceAppearances,
+		HourlyBodyAppearances: hourlyBodyAppearances,
+		HourlyEvents:          hourlyEvents,
+		HourlyActivity:        hourlyActivity,
 	}
 	if detCount == 0 && evtCount == 0 && faceAppearanceCount == 0 && bodyAppearanceCount == 0 {
 		content.Status = "empty"
@@ -292,6 +332,48 @@ func splitTimeRanges(raw string) []string {
 	return result
 }
 
+func collectSummaryTimeRanges(items []db.SearchResult) []string {
+	ranges := make([]string, 0, len(items))
+	for _, item := range items {
+		start := timePart(item.StartTime)
+		end := timePart(item.EndTime)
+		if start == "" && end == "" {
+			continue
+		}
+		if end == "" {
+			end = start
+		}
+		ranges = append(ranges, start+"~"+end)
+	}
+	return ranges
+}
+
+func addUnknownHourlyCounts(target []int, items []db.SearchResult) {
+	for _, item := range items {
+		if len(item.StartTime) < 13 {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, item.StartTime)
+		if err != nil {
+			continue
+		}
+		hour := t.Hour()
+		if hour >= 0 && hour < len(target) {
+			target[hour]++
+		}
+	}
+}
+
+func timePart(value string) string {
+	if len(value) >= 19 {
+		return value[11:19]
+	}
+	if len(value) >= 8 {
+		return value
+	}
+	return ""
+}
+
 func countActivitySegments(conn *sql.DB, cameraID int, date string) int {
 	rows, err := conn.Query(
 		`SELECT DISTINCT timestamp
@@ -322,6 +404,61 @@ func countActivitySegments(conn *sql.DB, cameraID int, date string) int {
 		lastSeen = current
 	}
 	return count
+}
+
+func countHourlyRows(conn *sql.DB, query string, args ...interface{}) []int {
+	hours := make([]int, 24)
+	rows, err := conn.Query(query, args...)
+	if err != nil {
+		return hours
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hour int
+		var count int
+		if err := rows.Scan(&hour, &count); err != nil {
+			continue
+		}
+		if hour >= 0 && hour < len(hours) {
+			hours[hour] = count
+		}
+	}
+	return hours
+}
+
+func countHourlyActivitySegments(conn *sql.DB, cameraID int, date string) []int {
+	hours := make([]int, 24)
+	rows, err := conn.Query(
+		`SELECT DISTINCT timestamp
+		 FROM detections
+		 WHERE camera_id = ? AND date(timestamp) = ?
+		 ORDER BY timestamp ASC`,
+		cameraID, date,
+	)
+	if err != nil {
+		return hours
+	}
+	defer rows.Close()
+
+	var lastSeen time.Time
+	for rows.Next() {
+		var rawTimestamp string
+		if err := rows.Scan(&rawTimestamp); err != nil {
+			continue
+		}
+		current, ok := parseDetectionTimestamp(rawTimestamp)
+		if !ok {
+			continue
+		}
+		if lastSeen.IsZero() || current.Sub(lastSeen) > activitySegmentGap {
+			hour := current.Hour()
+			if hour >= 0 && hour < len(hours) {
+				hours[hour]++
+			}
+		}
+		lastSeen = current
+	}
+	return hours
 }
 
 func parseDetectionTimestamp(raw string) (time.Time, bool) {
