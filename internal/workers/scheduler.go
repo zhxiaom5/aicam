@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"time"
 
@@ -97,8 +99,15 @@ func (s *Scheduler) processPending() {
 
 		// Analyze
 		start := time.Now()
-		err = s.analyzer.AnalyzeVideo(vf)
+		performance, err := s.analyzer.AnalyzeVideo(vf)
 		duration := time.Since(start)
+		if performance != nil {
+			if payload, marshalErr := json.Marshal(performance); marshalErr == nil {
+				if updateErr := s.db.UpdateAnalysisTaskPerformance(task.ID, string(payload)); updateErr != nil {
+					log.Printf("scheduler: update task %d performance: %v", task.ID, updateErr)
+				}
+			}
+		}
 
 		if err != nil {
 			log.Printf("scheduler: analyze video %d failed after %v: %v", vf.ID, duration, err)
@@ -134,6 +143,10 @@ func (c *SidecarDetectClient) Detect(jpegData []byte) (*detectResponse, error) {
 		return nil, fmt.Errorf("sidecar detect: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sidecar detect status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var result detectResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -142,12 +155,47 @@ func (c *SidecarDetectClient) Detect(jpegData []byte) (*detectResponse, error) {
 	return &result, nil
 }
 
+func (c *SidecarDetectClient) BatchDetect(frames []detectFrameRequest) ([]detectFrameResponse, map[string]float64, error) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, frame := range frames {
+		part, err := writer.CreateFormFile("frames", fmt.Sprintf("%d.jpg", frame.FrameID))
+		if err != nil {
+			return nil, nil, fmt.Errorf("batch-detect multipart: %w", err)
+		}
+		if _, err := part.Write(frame.JPEGData); err != nil {
+			return nil, nil, fmt.Errorf("batch-detect write frame: %w", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, nil, fmt.Errorf("batch-detect close multipart: %w", err)
+	}
+	resp, err := c.client.Post(c.baseURL+"/batch-detect", writer.FormDataContentType(), &body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sidecar batch-detect: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		payload, _ := io.ReadAll(resp.Body)
+		return nil, nil, fmt.Errorf("sidecar batch-detect status %d: %s", resp.StatusCode, string(payload))
+	}
+	var result batchDetectResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, nil, fmt.Errorf("parse batch-detect response: %w", err)
+	}
+	return result.Frames, result.Timings, nil
+}
+
 func (c *SidecarDetectClient) Recognize(faceJPEG []byte) (*recognizeResponse, error) {
 	resp, err := c.client.Post(c.baseURL+"/recognize", "application/octet-stream", bytes.NewReader(faceJPEG))
 	if err != nil {
 		return nil, fmt.Errorf("sidecar recognize: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sidecar recognize status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var result recognizeResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -156,16 +204,68 @@ func (c *SidecarDetectClient) Recognize(faceJPEG []byte) (*recognizeResponse, er
 	return &result, nil
 }
 
+func (c *SidecarDetectClient) BatchRecognize(crops []recognizeRequest) (map[int]*recognizeResponse, map[string]float64, error) {
+	return c.batchRecognize("/batch-recognize", crops)
+}
+
 func (c *SidecarDetectClient) RecognizeBody(bodyJPEG []byte) (*recognizeResponse, error) {
 	resp, err := c.client.Post(c.baseURL+"/recognize-body", "application/octet-stream", bytes.NewReader(bodyJPEG))
 	if err != nil {
 		return nil, fmt.Errorf("sidecar recognize-body: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sidecar recognize-body status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var result recognizeResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("parse recognize-body response: %w", err)
 	}
 	return &result, nil
+}
+
+func (c *SidecarDetectClient) BatchRecognizeBody(crops []recognizeRequest) (map[int]*recognizeResponse, map[string]float64, error) {
+	return c.batchRecognize("/batch-recognize-body", crops)
+}
+
+func (c *SidecarDetectClient) batchRecognize(path string, crops []recognizeRequest) (map[int]*recognizeResponse, map[string]float64, error) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, crop := range crops {
+		name := fmt.Sprintf("%d.jpg", crop.CropID)
+		part, err := writer.CreateFormFile("crops", name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("batch-recognize multipart: %w", err)
+		}
+		if _, err := part.Write(crop.JPEGData); err != nil {
+			return nil, nil, fmt.Errorf("batch-recognize write crop: %w", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, nil, fmt.Errorf("batch-recognize close multipart: %w", err)
+	}
+	resp, err := c.client.Post(c.baseURL+path, writer.FormDataContentType(), &body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sidecar batch-recognize: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		payload, _ := io.ReadAll(resp.Body)
+		return nil, nil, fmt.Errorf("sidecar batch-recognize status %d: %s", resp.StatusCode, string(payload))
+	}
+	var result batchRecognizeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, nil, fmt.Errorf("parse batch-recognize response: %w", err)
+	}
+	out := make(map[int]*recognizeResponse, len(result.Crops))
+	for _, crop := range result.Crops {
+		if crop.Error != "" {
+			continue
+		}
+		embedding := append([]float32(nil), crop.Embedding...)
+		out[crop.CropID] = &recognizeResponse{Embedding: embedding}
+	}
+	return out, result.Timings, nil
 }

@@ -11,10 +11,21 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../lib/api", () => ({
   getCameras: vi.fn().mockResolvedValue([]),
+  getGPUDevices: vi.fn().mockResolvedValue({
+    recommendedBackend: "nvidia_cuda",
+    recommendedDeviceId: "1",
+    devices: [
+      { id: "0", name: "NVIDIA GeForce RTX 2060", backend: "nvidia_cuda", memoryTotalMb: 6144 },
+      { id: "1", name: "NVIDIA GeForce RTX 3060", backend: "nvidia_cuda", memoryTotalMb: 12288 },
+    ],
+  }),
   getInferenceStatus: vi.fn().mockResolvedValue({ gpu: true, mode: "coreml" }),
   getScanCandidates: vi.fn().mockResolvedValue({ videoRoots: [] }),
   getSettings: vi.fn().mockResolvedValue({
     fps: 1,
+    frameExtractionMode: "fps",
+    frameIntervalSec: 1,
+    seekBatchSize: 4,
     summaryTime: "08:00",
     detectionConfidence: 0.5,
     faceConfidence: 0.65,
@@ -23,6 +34,15 @@ vi.mock("../lib/api", () => ({
     bodyConfidence: 0.45,
     bodyMinClusterSamples: 4,
     bodyClusterDistanceThreshold: 0.28,
+    dangerZoneConfidence: 0.85,
+    fallAspectRatioThreshold: 1.5,
+    fallConfidence: 0.65,
+    childAloneConfidence: 0.8,
+    strangerNearChildDistanceRatio: 0.15,
+    strangerNearChildConfidence: 0.7,
+    inferenceBackendMode: "auto",
+    inferenceGpuDeviceId: "",
+    inferenceGpuDeviceName: "",
     identityCategories: [
       { value: "child", label: "孩子", builtin: true },
       { value: "family", label: "家人", builtin: true },
@@ -62,20 +82,42 @@ describe("SettingsPage", () => {
     expect(screen.getByText("识别人形的置信度阈值")).toBeTruthy();
     expect(screen.getByText("生成人形身份的最少样本数")).toBeTruthy();
     expect(screen.getByText("生成人形身份的相似度差异阈值")).toBeTruthy();
+    expect(screen.getByText("危险事件识别设置")).toBeTruthy();
+    expect(screen.getByText("危险区域进入置信度阈值")).toBeTruthy();
+    expect(screen.getByText("跌倒/躺倒纵横比阈值")).toBeTruthy();
+    expect(screen.getByText("陌生人靠近儿童距离比例阈值")).toBeTruthy();
     expect(screen.getByText("身份分类管理")).toBeTruthy();
+    expect(screen.getByText("推理后端")).toBeTruthy();
+    expect(screen.getByDisplayValue("自动检测")).toBeTruthy();
+    expect(screen.getByText(/推荐后端/)).toBeTruthy();
     expect(screen.getByDisplayValue("访客")).toBeTruthy();
+    expect(screen.getByDisplayValue("按间隔解码抽帧")).toBeTruthy();
+    expect(screen.getByText("按时间点 seek 抽帧")).toBeTruthy();
+    expect(screen.getByText("seek 批大小")).toBeTruthy();
+    expect(screen.getAllByDisplayValue("1").length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByText("保存设置"));
 
     await waitFor(() => {
       expect(apiMocks.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
+          frame_extraction_mode: "fps",
+          frame_interval_sec: 1,
+          seek_batch_size: 4,
           face_confidence: 0.65,
           face_min_cluster_samples: 5,
           face_cluster_distance_threshold: 0.42,
           body_confidence: 0.45,
           body_min_cluster_samples: 4,
           body_cluster_distance_threshold: 0.28,
+          danger_zone_confidence: 0.85,
+          fall_aspect_ratio_threshold: 1.5,
+          fall_confidence: 0.65,
+          child_alone_confidence: 0.8,
+          stranger_near_child_distance_ratio: 0.15,
+          stranger_near_child_confidence: 0.7,
+          inference_backend_mode: "auto",
+          inference_gpu_device_id: "",
           identity_categories: expect.arrayContaining([
             expect.objectContaining({ value: "visitor", label: "访客", builtin: false }),
           ]),

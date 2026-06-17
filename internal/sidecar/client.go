@@ -12,9 +12,11 @@ import (
 
 // DetectResult mirrors the Python sidecar's /detect response.
 type DetectResult struct {
-	Persons []PersonDet `json:"persons"`
-	Faces   []FaceDet   `json:"faces"`
-	Poses   []PoseDet   `json:"poses"`
+	Persons []PersonDet        `json:"persons"`
+	Faces   []FaceDet          `json:"faces"`
+	Poses   []PoseDet          `json:"poses"`
+	Timings map[string]float64 `json:"timings"`
+	Counts  map[string]int     `json:"counts"`
 }
 
 type PersonDet struct {
@@ -35,7 +37,8 @@ type PoseDet struct {
 
 // RecognizeResult mirrors the sidecar's /recognize response.
 type RecognizeResult struct {
-	Embedding []float32 `json:"embedding"`
+	Embedding []float32          `json:"embedding"`
+	Timings   map[string]float64 `json:"timings"`
 }
 
 type ModelStatus struct {
@@ -43,18 +46,24 @@ type ModelStatus struct {
 	GPU      bool   `json:"gpu"`
 	Mode     string `json:"mode"`
 	Device   string `json:"device"`
+	DeviceID string `json:"device_id"`
+	Backend  string `json:"backend"`
 	Provider string `json:"provider"`
 	Error    string `json:"error"`
 }
 
 // StatusResult mirrors the sidecar's /status response.
 type StatusResult struct {
-	Ready  bool                   `json:"ready"`
-	GPU    bool                   `json:"gpu"`
-	Mode   string                 `json:"mode"`
-	Models map[string]ModelStatus `json:"models"`
-	Error  string                 `json:"error"`
-	Uptime float64                `json:"uptime"`
+	Ready    bool                   `json:"ready"`
+	GPU      bool                   `json:"gpu"`
+	Mode     string                 `json:"mode"`
+	Backend  string                 `json:"backend"`
+	Device   string                 `json:"device"`
+	DeviceID string                 `json:"device_id"`
+	Config   map[string]string      `json:"config"`
+	Models   map[string]ModelStatus `json:"models"`
+	Error    string                 `json:"error"`
+	Uptime   float64                `json:"uptime"`
 }
 
 // Client communicates with the Python sidecar inference service.
@@ -78,6 +87,10 @@ func (c *Client) Detect(jpegData []byte) (*DetectResult, error) {
 		return nil, fmt.Errorf("sidecar detect: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sidecar detect status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var result DetectResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -94,6 +107,10 @@ func (c *Client) Recognize(faceJPEG []byte) (*RecognizeResult, error) {
 		return nil, fmt.Errorf("sidecar recognize: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sidecar recognize status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var result RecognizeResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -109,6 +126,10 @@ func (c *Client) RecognizeBody(bodyJPEG []byte) (*RecognizeResult, error) {
 		return nil, fmt.Errorf("sidecar recognize-body: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sidecar recognize-body status %d: %s", resp.StatusCode, string(body))
+	}
 
 	var result RecognizeResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -155,6 +176,8 @@ type LifecycleManager struct {
 	venvPath   string
 	pythonBin  string
 	maxRestart int
+	backendMode string
+	gpuDeviceID string
 	restartCh  chan struct{}
 }
 
@@ -165,6 +188,8 @@ type LifecycleConfig struct {
 	PythonBin      string
 	MaxRestart     int
 	StartupTimeout time.Duration
+	BackendMode    string
+	GPUDeviceID    string
 }
 
 func DefaultLifecycleConfig() LifecycleConfig {
@@ -172,10 +197,11 @@ func DefaultLifecycleConfig() LifecycleConfig {
 		Host:           "127.0.0.1",
 		Port:           9090,
 		VenvPath:       "pyserver/venv",
-		PythonBin:      "",
-		MaxRestart:     3,
-		StartupTimeout: 30 * time.Second,
-	}
+			PythonBin:      "",
+			MaxRestart:     3,
+			StartupTimeout: 30 * time.Second,
+			BackendMode:    "auto",
+		}
 }
 
 func NewLifecycleManager(cfg LifecycleConfig) *LifecycleManager {
@@ -187,26 +213,45 @@ func NewLifecycleManager(cfg LifecycleConfig) *LifecycleManager {
 		venvPath:   cfg.VenvPath,
 		pythonBin:  cfg.PythonBin,
 		maxRestart: cfg.MaxRestart,
+		backendMode: cfg.BackendMode,
+		gpuDeviceID: cfg.GPUDeviceID,
 		restartCh:  make(chan struct{}, 1),
 	}
 }
 
 func (m *LifecycleManager) Client() *Client { return m.client }
 
-// Start launches the Python sidecar and waits for it to be ready.
-func (m *LifecycleManager) Start() error {
-	// Determine Python binary
+func normalizeBackendEnv(mode string) string {
+	switch mode {
+	case "mac_coreml":
+		return "coreml"
+	case "nvidia_cuda":
+		return "cuda"
+	case "coreml", "cuda", "auto":
+		return mode
+	default:
+		return "auto"
+	}
+}
+
+func (m *LifecycleManager) buildCommand() *exec.Cmd {
 	pythonBin := m.pythonBin
 	if pythonBin == "" {
 		pythonBin = m.venvPath + "/bin/python3"
 	}
-
-	serverPath := "pyserver/server.py"
-	cmd := exec.Command(pythonBin, serverPath)
+	cmd := exec.Command(pythonBin, "pyserver/server.py")
 	cmd.Env = append(cmd.Environ(),
 		fmt.Sprintf("SIDECAR_HOST=%s", m.host),
 		fmt.Sprintf("SIDECAR_PORT=%d", m.port),
+		fmt.Sprintf("AICAM_INFERENCE_BACKEND=%s", normalizeBackendEnv(m.backendMode)),
+		fmt.Sprintf("AICAM_CUDA_DEVICE_ID=%s", m.gpuDeviceID),
 	)
+	return cmd
+}
+
+// Start launches the Python sidecar and waits for it to be ready.
+func (m *LifecycleManager) Start() error {
+	cmd := m.buildCommand()
 
 	// Capture stderr for logging
 	stderr, err := cmd.StderrPipe()

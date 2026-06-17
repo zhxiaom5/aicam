@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import cv2
 
-from .runtime import build_model_status
+from .runtime import build_model_status, provider_options, selected_backend
 
 MODEL_FILENAME = "det_500m.onnx"
 BUFFALO_ZIP = "buffalo_sc.zip"
@@ -76,6 +76,8 @@ class FaceDetector:
         self._session = None
         self._providers = []
         self._last_error = ""
+        self._input_name = ""
+        self._batch_supported = False
 
     def _model_path(self) -> Path:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
@@ -106,12 +108,24 @@ class FaceDetector:
             return
         import onnxruntime as ort
         self._download()
-        providers = ["CoreMLExecutionProvider"]
-        self._session = ort.InferenceSession(str(self._model_path()), providers=providers)
+        self._session = ort.InferenceSession(str(self._model_path()), providers=provider_options())
         self._providers = self._session.get_providers()
-        status = build_model_status(self._providers, "coreml", "")
+        self._input_name = self._session.get_inputs()[0].name
+        self._batch_supported = self._detect_batch_support()
+        status = build_model_status(self._providers, selected_backend(), "")
         if not status["ready"]:
-            raise RuntimeError(f"expected CoreMLExecutionProvider as primary provider, got {self._providers}")
+            raise RuntimeError(f"expected GPU primary provider for {selected_backend()}, got {self._providers}")
+
+    def _detect_batch_support(self) -> bool:
+        if self._session is None:
+            return False
+        input_shape = self._session.get_inputs()[0].shape
+        if input_shape and input_shape[0] == 1:
+            return False
+        output_shapes = [output.shape for output in self._session.get_outputs()]
+        if any(shape and shape[0] == 1 for shape in output_shapes):
+            return False
+        return True
 
     def _map_detection_to_original(self, detection: dict, meta: dict) -> dict:
         scale = float(meta["scale"])
@@ -192,14 +206,66 @@ class FaceDetector:
             print(f"[face_detector] model not available: {e}")
             return []
         blob, meta = self._preprocess(frame)
-        outputs = self._session.run(None, {self._session.get_inputs()[0].name: blob})
-        dets = self._postprocess(outputs, meta, conf_threshold if conf_threshold is not None else self.conf_threshold)
-        return dets
+        return self._detect_preprocessed(blob, meta, conf_threshold if conf_threshold is not None else self.conf_threshold)
+
+    def detect_batch(
+        self,
+        frames: list[np.ndarray],
+        conf_thresholds: list[float] | None = None,
+    ) -> list[list[dict]]:
+        if not frames:
+            return []
+        try:
+            self._ensure_loaded()
+        except Exception as e:
+            self._last_error = str(e)
+            print(f"[face_detector] model not available: {e}")
+            return [[] for _ in frames]
+
+        thresholds = conf_thresholds or [self.conf_threshold] * len(frames)
+        if len(thresholds) != len(frames):
+            raise ValueError("conf_thresholds length must match frames length")
+
+        preprocessed = [self._preprocess(frame) for frame in frames]
+        if not self._batch_supported:
+            return [
+                self._detect_preprocessed(blob, meta, threshold)
+                for (blob, meta), threshold in zip(preprocessed, thresholds)
+            ]
+
+        blobs = np.concatenate([blob for blob, _ in preprocessed], axis=0)
+        try:
+            outputs = self._session.run(None, {self._input_name: blobs})
+        except Exception as e:
+            self._batch_supported = False
+            self._last_error = f"batch disabled after failed run: {e}"
+            return [
+                self._detect_preprocessed(blob, meta, threshold)
+                for (blob, meta), threshold in zip(preprocessed, thresholds)
+            ]
+
+        results: list[list[dict]] = []
+        for idx, ((_, meta), threshold) in enumerate(zip(preprocessed, thresholds)):
+            per_frame_outputs = []
+            for output in outputs:
+                arr = np.asarray(output)
+                if arr.ndim >= 3 and arr.shape[0] == len(frames):
+                    per_frame_outputs.append(arr[idx:idx + 1])
+                else:
+                    per_frame_outputs.append(arr)
+            results.append(self._postprocess(per_frame_outputs, meta, threshold))
+        return results
+
+    def _detect_preprocessed(self, blob, meta, conf_threshold: float) -> list[dict]:
+        outputs = self._session.run(None, {self._input_name: blob})
+        return self._postprocess(outputs, meta, conf_threshold)
 
     def status(self) -> dict:
         if self._session is None:
-            return build_model_status([], "coreml", self._last_error)
-        return build_model_status(self._providers, "coreml", self._last_error)
+            return build_model_status([], selected_backend(), self._last_error)
+        status = build_model_status(self._providers, selected_backend(), self._last_error)
+        status["batch_supported"] = self._batch_supported
+        return status
 
     def _preprocess(self, frame):
         h, w = frame.shape[:2]

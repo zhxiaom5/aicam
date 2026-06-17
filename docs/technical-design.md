@@ -164,11 +164,13 @@ SurveillanceStation @TimeLapse 目录布局：
 - 定时触发（Go 内置 `time.Ticker`，默认每日 8:00）
 - 查询索引数据库，聚合前一日数据
 - 生成结构化摘要 JSON，存入数据库
-- 摘要内容至少包括：`status`、`status_message`、`persons`、`bodies`、`danger_events`、`face_appearance_count`、`body_appearance_count`、`event_count`、`event_type_counts`、`activity_count`、`activity_percent`
+- 摘要内容至少包括：`status`、`status_message`、`persons`、`bodies`、`danger_events`、`face_appearance_count`、`body_appearance_count`、`event_count`、`event_type_counts`、`activity_count`、`activity_percent`、`hourly_face_appearances`、`hourly_body_appearances`、`hourly_events`、`hourly_activity`
 - 其中 `activity_count` 的产品语义为“活动片段数”，即将同一天同一摄像头的连续活动检测按时间缺口聚合后的录像段数；不再直接显示原始检测帧数
 - `event_type_counts` 在前端必须解释为“按事件类型统计当日命中次数”，并渲染为横向分布条或等价图表，同时展示每类事件的次数与占比
+- 四组 `hourly_*` 字段必须是长度为 24 的数组，数组下标对应 0-23 点；摘要页顶部四个指标必须以小时柱状图展示，点击柱子跳转到对应的录像检索或事件页面并携带 `camera_id/date_from/date_to/hour`
 - `persons` 必须基于 `identity_appearances` 聚合，不得继续把帧级 detections 数误当“出现次数”
 - `bodies` 必须基于 `identity_appearances(identity_type='body')` 与 `body_identities` 聚合，至少输出 `label`、`category`、`appearances`、`time_ranges`
+- 对于未聚类的人脸和人形，Summary Worker 还必须从 `detections(person_id IS NULL)` 与 `detections(body_identity_id IS NULL)` 中按同视频 + 10 秒缺口规则现场聚合出“未识别人脸 / 未识别人形” appearance，并合并到 `persons` / `bodies` 展示层结果中
 - `danger_events` 必须基于 `events` 按 `event_type` 聚合，至少输出 `event_type`、`count`、`time_ranges`
 - 若当天该摄像头存在真实录像但没有任何人脸、人形或风险事件，也必须落一条 `status=empty` 的摘要记录，供前端展示“已分析但无命中”的真实状态
 
@@ -190,16 +192,18 @@ SurveillanceStation @TimeLapse 目录布局：
 - RESTful API，提供检索、摘要、管理接口
 - 人脸管理接口：`GET /api/persons`、`PUT /api/persons/{id}`、`POST /api/persons/merge`
 - 人形管理接口：`GET /api/bodies`、`PUT /api/bodies/{id}`、`POST /api/bodies/merge`、`POST /api/bodies/{id}/link-face`、`POST /api/bodies/{id}/unlink-face`
-- 双模式检索接口：`GET /api/search/faces`、`GET /api/search/bodies`
+- 三模式检索接口：`GET /api/search/faces`、`GET /api/search/bodies`、`GET /api/search/events`
+- 当未传具体 `person_id` / `body_id` 过滤时，检索接口除了返回已聚类身份的 `identity_appearances`，还必须把未聚类 detection 现场聚合成“未识别人脸 / 未识别人形” appearance 一并返回
 - 左侧主导航应包含 `/events` 一级入口，展示名称为“危险事件”
-- 前端路由约定：`/search?mode=face&person_id={id}` 与 `/search?mode=body&body_id={id}` 可直接打开带预筛选条件的录像检索页面
+- 前端路由约定：`/search?mode=face&person_id={id}`、`/search?mode=body&body_id={id}` 与 `/search?mode=event&event_id={id}` 可直接打开带预筛选条件的录像检索页面
+- 录像检索的 `event` 模式使用 `/api/search/events`，支持 `event_type/severity/reviewed/camera_id/date_from/date_to` 过滤，前端适配为统一结果卡片并使用 `overlayMode=event` 播放真实命中框
 - 时间分布图交互约定：人脸/人形管理页的近 7 天趋势图点击某一天的柱状条或日期文本时，应分别跳转到 `/search?mode=face&person_id={id}&date_from=YYYY-MM-DD&date_to=YYYY-MM-DD` 与 `/search?mode=body&body_id={id}&date_from=YYYY-MM-DD&date_to=YYYY-MM-DD`
 - 每日摘要统计卡片跳转约定：
   - 人脸出现：`/search?mode=face&camera_id={camera_id}&date_from={date}&date_to={date}`
   - 人形出现：`/search?mode=body&camera_id={camera_id}&date_from={date}&date_to={date}`
   - 危险事件：`/events?camera_id={camera_id}&date_from={date}&date_to={date}`
   - 若摘要为全局摘要且无 `camera_id`，则仅带日期过滤
-- 提供任务查询接口，暴露 `analysis_tasks` 的真实状态、错误信息和关联摄像头/录像文件
+- 提供任务查询接口，暴露 `analysis_tasks` 的真实状态、错误信息和关联摄像头/录像文件；列表项必须额外返回 `video_start_time`，供前端批量弹窗提取真实可选日期
 - 通过 `embed.FS` 托管 React 前端构建产物
 - 无状态设计，所有状态在 SQLite
 
@@ -662,12 +666,56 @@ Pillow>=10.0
 
 #### GET /api/tasks
 
-返回分析任务列表，支持按 `camera_id`、`status`、`limit` 过滤，用于任务管理页与真实 E2E 轮询补扫描结果。
+返回分析任务分页，支持按 `camera_id`、`status`、`date`、`limit`、`offset` 过滤，用于任务管理页与真实 E2E 轮询补扫描结果。
+
+返回结构：
+
+```json
+{
+  "items": [],
+  "total": 0,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+`items` 中每条任务包含关联录像、摄像头、状态、错误信息和 `performance` 摘要。旧版只返回数组的调用方应在前端 API 层兼容，但后端新接口以分页对象为准。
+
+#### POST /api/tasks/{id}/rerun
+
+按任务重新检测关联录像。后端在同一事务中定位任务关联的 `video_file_id`，清理该录像的旧 `detections`、`identity_appearances`、关联风险事件和同摄像头同日期摘要，将 `video_files` 重置为 `pending`，删除该录像旧分析任务并创建新的 `pending analyze` 任务。该接口只重新入队，不直接执行推理；Scheduler 继续按 GPU-only 规则消费任务。
+
+#### POST /api/tasks/batch/rerun
+
+批量重新检测所选摄像头在所选日期下命中的录像。请求体包含 `camera_ids` 与 `dates` 两个数组；后端先查出所有匹配 `video_files`，按视频文件去重后复用单录像重检逻辑执行清理与重新入队。返回成功数量、失败数量和每个录像的结果明细。
+
+#### POST /api/tasks/{id}/reaggregate
+
+按任务重新聚合关联录像，但不重新抽帧、不重新推理。后端定位 `video_file_id` 后：
+
+- 保留该录像现有 `detections`
+- 删除该录像旧 `identity_appearances`
+- 读取最新人脸聚类设置：`face_confidence`、`face_min_cluster_samples`、`face_cluster_distance_threshold`
+- 读取最新人形聚类设置：`body_confidence`、`body_min_cluster_samples`、`body_cluster_distance_threshold`
+- 重新执行 `ReclusterFacesForVideo`
+- 重新执行 `ReclusterBodiesForVideo`
+- 重新执行 `RebuildIdentityAppearancesForVideo`
+- 不重建危险事件，因为危险事件依赖规则引擎推理阶段和危险规则设置；危险事件仍需通过“重新检测”生效
+
+返回值至少包含 `status`、`video_file_id` 与重建完成标记，供任务管理页刷新。
+
+#### POST /api/tasks/batch/reaggregate
+
+批量重新聚合所选摄像头在所选日期下命中的录像。请求体包含 `camera_ids` 与 `dates` 两个数组；后端先查出所有匹配 `video_files`，按视频文件去重后复用单录像重聚合逻辑，对每条录像重建人脸/人形聚类和 appearance，并刷新对应日期摘要。返回成功数量、失败数量和每个录像的结果明细。
 
 #### GET /api/system/inference-status
 
 Python sidecar 推理服务状态：是否在线、GPU/Metal 可用性、模型加载状态。
-返回值中的 `models` 需要至少包含 `person_detector`、`pose_estimator`、`face_detector`、`face_recognizer` 的 `ready/gpu/mode/device/provider/error`；Go 主进程只在四个模型都满足 GPU-only 条件时才允许创建或执行分析任务。
+返回值中的 `models` 需要至少包含 `person_detector`、`pose_estimator`、`face_detector`、`face_recognizer` 的 `ready/gpu/mode/device/provider/device_id/backend/error`；Go 主进程只在四个模型都满足 GPU-only 条件时才允许创建或执行分析任务。推理后端由全局设置 `inference_backend_mode=auto|mac_coreml|nvidia_cuda` 与 `inference_gpu_device_id` 控制；`auto` 在 Apple Silicon 上选择 CoreML，在 NVIDIA 多卡环境中选择总显存最大的可用 CUDA 设备。
+
+#### GET /api/system/gpu-devices
+
+返回本机可用 GPU 设备与推荐配置。Mac 返回 Apple Silicon/CoreML 设备；NVIDIA 环境通过 `nvidia-smi` 获取 `id/name/uuid/memory_total_mb/memory_free_mb`，并推荐总显存最大的可用设备。
 
 #### POST /api/events/{id}/review
 
@@ -705,8 +753,12 @@ ffmpeg -hwaccel videotoolbox \
 ```
 
 - 使用 VideoToolbox 硬件解码（macOS 原生）
-- 每秒 1 帧（可配置）
-- Go 通过 `os/exec` 启动 ffmpeg 子进程，stdout 通过 `io.Pipe` 传递 JPEG 帧到 Vision Worker
+- 默认 `frame_extraction_mode=fps`：按 `frame_interval_sec` 间隔抽帧，默认 1 秒 1 帧；例如 `frame_interval_sec=2` 表示每 2 秒抽 1 帧
+- 可选 `frame_extraction_mode=keyframe`：ffmpeg 使用 `-skip_frame nokey` 仅输出关键帧，再缩放为 1280x720 MJPEG；该模式适合 GOP 较小的监控录像，可能降低关键帧间短暂动作/人脸召回，不作为默认模式
+- 可选 `frame_extraction_mode=seek`：Analyzer 按 `frame_interval_sec` 生成时间点，并按 `seek_batch_size` 聚合为小批量 ffmpeg seek；每批使用多个 `-ss <offset> -i <file>` 输入，并用多个 `-map/-frames:v 1` 输出到临时 JPEG，再按 offset 顺序读回。该模式不顺序扫完整视频，在 GOP 较小或全 I 帧视频上通常更快，但在长 GOP 视频上可能因为反复 seek 退化
+- Go 通过 `os/exec` 启动 ffmpeg 子进程，stdout 通过大缓冲 reader 传递 JPEG 帧到 Vision Worker，避免按字节直接读取 pipe 造成系统调用放大
+- ffmpeg 使用 `-hide_banner -loglevel error -nostdin` 降低无关 stderr 输出和 stdin 交互风险；这些参数不得改变抽帧频率、分辨率或检测召回语义
+- `seek_batch_size` 默认 4，可配置范围 1-16；`1` 表示逐点 seek，便于回归对比；批量 seek 的每个输出帧必须携带原始目标 offset，Analyzer 不得用输出顺序推断真实时间点之外的值
 - 记录当前偏移量，支持断点续传
 
 #### 阶段 3: Python Sidecar 推理
@@ -723,6 +775,25 @@ Vision Worker 将 JPEG 帧发送到 Python sidecar：
 
 Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 
+性能打点：
+
+- `/detect` 返回 `timings` 与 `counts`，其中 `timings` 至少包含 `decode_ms/person_ms/face_ms/pose_ms/total_ms`
+- `/batch-detect` 使用 `multipart/form-data` 接收多帧 JPEG，返回每帧 `frame_id/persons/faces/poses/timings/counts/error`；Go Analyzer 按小批量窗口调用后仍逐帧顺序处理和落库
+- `/recognize` 返回 `timings.decode_ms/face_recognize_ms/total_ms`
+- `/recognize-body` 返回 `timings.decode_ms/body_recognize_ms/total_ms`
+- `/batch-recognize` 与 `/batch-recognize-body` 使用 `multipart/form-data` 接收多个 crop，返回每个 `crop_id` 的 embedding 和错误；sidecar 优先尝试模型 batch，若模型不支持动态 batch，则在同一 HTTP 请求内按 crop 串行执行，保持结果语义
+- ArcFace 模型必须在加载时判断 CoreML 是否支持模型级 batch；若输出 shape 固定为 batch=1 或预检失败，后续批量请求不得每批重复尝试失败的 batch run，应直接进入逐 crop fast path，避免无效 CoreML 调度开销；该优化不改变 embedding 计算语义
+- SCRFD ROI 补检通过 `detect_batch` 接口统一处理多个人形头肩 crop；若模型 batch 维固定为 1，则加载后标记为不支持模型级 batch，并在同一接口内按 crop 顺序执行，不得每批重复触发已知失败的 CoreML batch run。ROI 批处理必须保持每个 ROI 的阈值、坐标映射和 IoU 去重语义不变
+- Analyzer 汇总任务级性能摘要，保存到 `analysis_tasks.performance_json`
+- 任务级摘要只保存聚合值，不保存逐帧明细；字段覆盖帧数、检测数量、处理速度、各阶段耗时、最慢阶段、p50/p95 单帧耗时
+- 任务管理页消费 `/api/tasks` 返回的 `performance` 对象展示性能明细；没有性能数据时展示空状态
+- `ffmpeg_read_ms` 代表 Go 从 ffmpeg stdout 获取下一帧 JPEG 的等待与读取耗时；实现上必须使用缓冲读取，并由独立读取 goroutine 持续 drain ffmpeg stdout 到有界队列，避免 Analyzer 在 GPU/HTTP 推理期间阻塞 pipe，进而把下游处理背压误计入 `ffmpeg_read_ms`
+- ffmpeg 帧队列默认保持较小上限，避免本地大文件分析时因为预读过多 JPEG 帧造成内存膨胀；如果队列满，允许 ffmpeg 读取端等待，但该等待不计入 `ffmpeg_read_ms`
+- Analyzer 默认 batch 窗口为 4 帧，降低每帧 HTTP 往返开销；若 sidecar 不支持 batch 接口，则回退到逐帧 `/detect`，但不得回退到 CPU 推理
+- 当前 Go 规则引擎尚未消费 pose keypoints；sidecar 可在 `pose_skip_when_no_person=true` 时对没有 person 的帧跳过 pose，以减少无归属对象帧的姿态推理成本。该优化必须在响应中标记 `pose_skipped=true`，并保留 persons 非空时的 pose 路径
+- sidecar `/detect` 内部可使用小线程池并行互不依赖的模型阶段：先并行启动人形检测与全帧人脸检测；拿到人形框后，再并行执行 ROI 人脸补检与姿态估计。全帧人脸与 ROI 人脸仍共享同一个 SCRFD session 顺序执行，避免同 session 并发引入 CoreML 不稳定；返回的 `timings` 记录各阶段自身耗时，`total_ms` 以请求墙钟时间为准
+- 暂不上默认的优化：降低抽帧率、降低分辨率、关闭 ROI 人脸补检、pose 降频、强制将 SCRFD/NMS 后处理搬到 GPU。这些要么改变召回语义，要么收益依赖模型/provider 实测
+
 身份出现片段聚合：
 
 - `detections` 保留帧级原始记录，供调试、展开明细和重新聚合使用
@@ -732,6 +803,9 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 - `persons.face_count` 与 `body_identities.appearance_count` 由 appearance 数回写，不再按帧级 detection 递增
 - 录像检索默认返回 appearance 级结果，点击播放跳转到 `start_offset_sec`
 - 前端播放器消费 `start_offset_sec/end_offset_sec/duration_sec`：默认 seek 到 `start_offset_sec`，并在进度条上叠加命中区间高亮，帮助用户理解该人脸/人形在整段录像中的真实持续范围
+- 前端播放器额外消费 `GET /api/videos/{id}/overlay` 返回的逐帧检测框时间线：人脸/人形模式按 `appearance_id` 反查对应 appearance 时间段内的 detections，危险事件模式按 `event_id` 优先使用事件自身触发对象 `bbox`，其次取 `detection_ids`，为空时按事件时间窗回退到该录像内的人形 detections；播放器仅显示“当前命中结果”的框，并按最近检测帧做阶梯更新
+- `GET /api/videos/{id}/overlay` 必须返回 `coordinate_width/coordinate_height`，当前分析抽帧坐标系为 `1280x720`。前端绘制 bbox 时必须以该坐标系映射到播放器画面，不得直接使用源视频自然分辨率，否则 2560x1440 等源视频会出现检测框偏移。
+- 人脸/人形检索页调用 overlay 时使用 `scope=video`，加载同一身份在当前视频中的完整轨迹，避免点击单个 1 帧 appearance 后播放器只能显示静态框。播放器在相邻检测帧间隔不超过阈值时对 bbox 做线性插值；间隔过大时不跨 appearance 长距离漂移。
 
 远景人脸召回补充约束：
 
@@ -755,6 +829,17 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 4. **长时间静止**: 连续 N 帧人形中心点移动 < 阈值 + 持续 > 30 秒
 5. **孩子独自出现**: 画面中仅检测到 child 类别人物，无 family 类别
 6. **陌生人靠近孩子**: child 人脸边界框与 stranger 人脸边界框中心距离 < 画面宽度的 15%
+
+危险事件识别设置来自系统设置，当前接入并真实生效的字段为：
+
+- `danger_zone_confidence` 默认 `0.85`
+- `fall_aspect_ratio_threshold` 默认 `1.5`
+- `fall_confidence` 默认 `0.65`
+- `child_alone_confidence` 默认 `0.8`
+- `stranger_near_child_distance_ratio` 默认 `0.15`
+- `stranger_near_child_confidence` 默认 `0.7`
+
+规则引擎必须从 `GET /api/settings` / `PUT /api/settings` 持久化配置中读取上述字段，而不是继续使用硬编码常量。设置修改后只影响后续重新检测/重新分析任务，不回写历史事件。
 
 ### 5.3 人脸聚类策略
 

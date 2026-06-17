@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .runtime import build_model_status, resolve_model_path
+from .runtime import build_model_status, provider_options, resolve_model_path, selected_backend
 
 
 MODEL_FILENAME = "osnet_x0_25_msmt17.onnx"
@@ -31,11 +31,11 @@ class BodyRecognizer:
         model_path = self._model_path()
         if not model_path.exists():
             raise FileNotFoundError(f"missing model: {model_path}. run scripts/download_models.sh first")
-        self._session = ort.InferenceSession(str(model_path), providers=["CoreMLExecutionProvider"])
+        self._session = ort.InferenceSession(str(model_path), providers=provider_options())
         self._providers = self._session.get_providers()
-        status = build_model_status(self._providers, "coreml", "")
+        status = build_model_status(self._providers, selected_backend(), "")
         if not status["ready"]:
-            raise RuntimeError(f"expected CoreML primary provider, got {self._providers}")
+            raise RuntimeError(f"expected GPU primary provider for {selected_backend()}, got {self._providers}")
         self._input_name = self._session.get_inputs()[0].name
 
     def _preprocess(self, crop: np.ndarray) -> np.ndarray:
@@ -57,15 +57,44 @@ class BodyRecognizer:
             self._last_error = "empty crop"
             return []
         blob = self._preprocess(body_crop)
-        outputs = self._session.run(None, {self._input_name: blob})
-        embedding = np.array(outputs[0]).reshape(-1).astype(np.float32)
-        norm = np.linalg.norm(embedding)
-        if norm > 0:
-            embedding = embedding / norm
+        embedding = self._run_batch(blob)[0]
         self._last_error = ""
         return embedding.tolist()
 
+    def recognize_batch(self, body_crops: list[np.ndarray]) -> list[list[float]]:
+        try:
+            self._ensure_loaded()
+        except Exception as exc:
+            self._last_error = str(exc)
+            return [[] for _ in body_crops]
+        valid_blobs = []
+        valid_indexes = []
+        results: list[list[float]] = [[] for _ in body_crops]
+        for idx, crop in enumerate(body_crops):
+            if crop is None or crop.size == 0:
+                continue
+            valid_blobs.append(self._preprocess(crop)[0])
+            valid_indexes.append(idx)
+        if not valid_blobs:
+            self._last_error = "empty crop batch"
+            return results
+        batch = np.stack(valid_blobs, axis=0)
+        try:
+            embeddings = self._run_batch(batch)
+        except Exception:
+            embeddings = np.stack([self._run_batch(blob[np.newaxis, ...])[0] for blob in valid_blobs], axis=0)
+        for idx, embedding in zip(valid_indexes, embeddings):
+            results[idx] = embedding.tolist()
+        self._last_error = ""
+        return results
+
+    def _run_batch(self, blob: np.ndarray) -> np.ndarray:
+        outputs = self._session.run(None, {self._input_name: blob})
+        embeddings = np.array(outputs[0]).reshape((blob.shape[0], -1)).astype(np.float32)
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        return np.divide(embeddings, norms, out=np.zeros_like(embeddings), where=norms > 0)
+
     def status(self) -> dict:
         if self._session is None:
-            return build_model_status([], "coreml", self._last_error)
-        return build_model_status(self._providers, "coreml", self._last_error)
+            return build_model_status([], selected_backend(), self._last_error)
+        return build_model_status(self._providers, selected_backend(), self._last_error)

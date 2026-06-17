@@ -10,6 +10,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  AlertTriangle,
 } from "lucide-react";
 import {
   getBodies,
@@ -17,11 +18,13 @@ import {
   getCameras,
   getSettings,
   getSearchBodies,
+  getSearchEvents,
   getSearchFaces,
   toThumbnailUrl,
 } from "../lib/api";
 import VideoPlayer from "../components/VideoPlayer";
 import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
+import { EVENT_TYPE_LABELS, type DetectionResult, type EventItem, type EventType } from "../lib/types";
 
 function formatDuration(seconds?: number) {
   const total = Math.max(0, Math.round(seconds || 0));
@@ -33,10 +36,56 @@ function formatDuration(seconds?: number) {
   return `${secs}秒`;
 }
 
+const severityLabels: Record<string, string> = {
+  low: "低危",
+  medium: "中危",
+  high: "高危",
+};
+
+function toDateOnly(value: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toISOString().slice(0, 10);
+}
+
+function adaptEventResult(event: EventItem): DetectionResult {
+  const startOffset = event.startOffsetSec ?? event.frameOffsetSec ?? 0;
+  const endOffset = event.endOffsetSec ?? startOffset;
+  const duration = Math.max(0, endOffset - startOffset);
+  const eventType = event.eventType as EventType;
+  const label = EVENT_TYPE_LABELS[eventType] || String(event.eventType || "危险事件");
+  return {
+    id: event.id,
+    videoFileId: event.videoFileId,
+    cameraName: event.cameraName,
+    timestamp: event.startTime,
+    startTime: event.startTime,
+    endTime: event.endTime,
+    videoFile: event.fileName,
+    fileName: event.fileName,
+    frameOffsetSec: event.frameOffsetSec ?? startOffset,
+    startOffsetSec: startOffset,
+    endOffsetSec: endOffset,
+    durationSec: duration,
+    detectionCount: 1,
+    confidence: event.confidence,
+    thumbnailUrl: event.snapshotUrl,
+    identityLabel: label,
+    identityType: "event",
+    status: event.reviewed ? "已查看" : "未查看",
+    eventType,
+    severity: event.severity,
+    reviewed: event.reviewed,
+    personLabels: event.personLabels,
+  };
+}
+
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [searchMode, setSearchMode] = useState<"face" | "body">(() => {
+  const [searchMode, setSearchMode] = useState<"face" | "body" | "event">(() => {
     const initialMode = searchParams.get("mode");
+    if (initialMode === "event") return "event";
     return initialMode === "body" ? "body" : "face";
   });
   const [selectedPerson, setSelectedPerson] = useState<number | undefined>(() => {
@@ -53,15 +102,22 @@ export default function SearchPage() {
   });
   const [dateFrom, setDateFrom] = useState(() => searchParams.get("date_from") || "");
   const [dateTo, setDateTo] = useState(() => searchParams.get("date_to") || "");
+  const [selectedEventId] = useState<number | undefined>(() => {
+    const initialEventId = searchParams.get("event_id");
+    return initialEventId ? Number(initialEventId) : undefined;
+  });
+  const [selectedEventType, setSelectedEventType] = useState(() => searchParams.get("event_type") || "");
+  const [selectedSeverity, setSelectedSeverity] = useState(() => searchParams.get("severity") || "");
+  const [selectedReviewed, setSelectedReviewed] = useState(() => searchParams.get("reviewed") || "");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [page, setPage] = useState(1);
-  const [selectedResult, setSelectedResult] = useState<any>(null);
+  const [selectedResult, setSelectedResult] = useState<DetectionResult | null>(null);
   const [showFilters, setShowFilters] = useState(true);
   const [persons, setPersons] = useState<any[]>([]);
   const [bodies, setBodies] = useState<any[]>([]);
   const [cameras, setCameras] = useState<any[]>([]);
   const [categories, setCategories] = useState<IdentityCategory[]>([]);
-  const [results, setResults] = useState<any[]>([]);
+  const [results, setResults] = useState<DetectionResult[]>([]);
   const pageSize = 24;
   const totalPages = Math.max(1, Math.ceil(results.length / pageSize));
   const pageResults = results.slice((page - 1) * pageSize, page * pageSize);
@@ -83,14 +139,23 @@ export default function SearchPage() {
       params.person_id = String(selectedPerson);
     if (searchMode === "body" && selectedBody)
       params.body_id = String(selectedBody);
+    if (searchMode === "event") {
+      if (selectedEventType) params.event_type = selectedEventType;
+      if (selectedSeverity) params.severity = selectedSeverity;
+      if (selectedReviewed) params.reviewed = selectedReviewed;
+    }
     if (selectedCamera) params.camera_id = String(selectedCamera);
     if (dateFrom) params.date_from = dateFrom;
     if (dateTo) params.date_to = dateTo;
 
     const nextSearchParams = new URLSearchParams();
     nextSearchParams.set("mode", searchMode);
-    if (selectedPerson) nextSearchParams.set("person_id", String(selectedPerson));
-    if (selectedBody) nextSearchParams.set("body_id", String(selectedBody));
+    if (searchMode === "face" && selectedPerson) nextSearchParams.set("person_id", String(selectedPerson));
+    if (searchMode === "body" && selectedBody) nextSearchParams.set("body_id", String(selectedBody));
+    if (searchMode === "event" && selectedEventId) nextSearchParams.set("event_id", String(selectedEventId));
+    if (searchMode === "event" && selectedEventType) nextSearchParams.set("event_type", selectedEventType);
+    if (searchMode === "event" && selectedSeverity) nextSearchParams.set("severity", selectedSeverity);
+    if (searchMode === "event" && selectedReviewed) nextSearchParams.set("reviewed", selectedReviewed);
     if (selectedCamera) nextSearchParams.set("camera_id", String(selectedCamera));
     if (dateFrom) nextSearchParams.set("date_from", dateFrom);
     if (dateTo) nextSearchParams.set("date_to", dateTo);
@@ -101,17 +166,30 @@ export default function SearchPage() {
     }
 
     const searchRequest =
-      searchMode === "face" ? getSearchFaces(params) : getSearchBodies(params);
+      searchMode === "face"
+        ? getSearchFaces(params)
+        : searchMode === "body"
+          ? getSearchBodies(params)
+          : getSearchEvents(params).then((events) => ({
+              results: (Array.isArray(events) ? events : []).map(adaptEventResult),
+            }));
     searchRequest
       .then((data) => {
-        if (data && (data as any).results) setResults((data as any).results);
-        else setResults([]);
+        const nextResults = data && (data as any).results ? (data as any).results : [];
+        setResults(nextResults);
+        if (searchMode === "event" && selectedEventId) {
+          setSelectedResult(nextResults.find((item: DetectionResult) => item.id === selectedEventId) || null);
+        }
       })
       .catch(() => setResults([]));
   }, [
     searchMode,
     selectedPerson,
     selectedBody,
+    selectedEventId,
+    selectedEventType,
+    selectedSeverity,
+    selectedReviewed,
     selectedCamera,
     dateFrom,
     dateTo,
@@ -139,7 +217,7 @@ export default function SearchPage() {
               margin: "4px 0 0",
             }}
           >
-            按人脸身份或人形身份、摄像头、日期检索录像片段
+            按人脸身份、人形身份或危险事件、摄像头、日期检索录像片段
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -156,6 +234,7 @@ export default function SearchPage() {
               onClick={() => {
                 setSearchMode("face");
                 setSelectedBody(undefined);
+                setSelectedResult(null);
                 setPage(1);
               }}
               style={{
@@ -171,6 +250,7 @@ export default function SearchPage() {
               onClick={() => {
                 setSearchMode("body");
                 setSelectedPerson(undefined);
+                setSelectedResult(null);
                 setPage(1);
               }}
               style={{
@@ -181,6 +261,23 @@ export default function SearchPage() {
               }}
             >
               人形搜索
+            </button>
+            <button
+              onClick={() => {
+                setSearchMode("event");
+                setSelectedPerson(undefined);
+                setSelectedBody(undefined);
+                setSelectedResult(null);
+                setPage(1);
+              }}
+              style={{
+                ...segBtn,
+                background:
+                  searchMode === "event" ? "var(--accent-blue)" : "transparent",
+                color: searchMode === "event" ? "#fff" : "var(--text-secondary)",
+              }}
+            >
+              危险事件搜索
             </button>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
@@ -239,46 +336,98 @@ export default function SearchPage() {
 
         {showFilters && (
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-            <div style={filterGroupStyle}>
-              <User size={14} color="var(--text-muted)" />
-              <select
-                value={
-                  searchMode === "face"
-                    ? selectedPerson || ""
-                    : selectedBody || ""
-                }
-                onChange={(e) => {
-                  if (searchMode === "face")
-                    setSelectedPerson(
-                      e.target.value ? Number(e.target.value) : undefined,
-                    );
-                  else
-                    setSelectedBody(
-                      e.target.value ? Number(e.target.value) : undefined,
-                    );
-                  setPage(1);
-                }}
-                style={filterSelectStyle}
-              >
-                <option value="">
-                  {searchMode === "face" ? "全部人脸身份" : "全部人形身份"}
-                </option>
-                {searchMode === "face"
-                  ? persons.map((p: any) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label} (
-                        {getIdentityCategoryLabel(String(p.category || "unknown"), categories)}
-                        )
-                      </option>
-                    ))
-                  : bodies.map((b: any) => (
-                      <option key={b.id} value={b.id}>
-                        {b.label}
-                        {b.linkedFaceLabel ? ` -> ${b.linkedFaceLabel}` : ""}
+            {searchMode !== "event" ? (
+              <div style={filterGroupStyle}>
+                <User size={14} color="var(--text-muted)" />
+                <select
+                  value={
+                    searchMode === "face"
+                      ? selectedPerson || ""
+                      : selectedBody || ""
+                  }
+                  onChange={(e) => {
+                    if (searchMode === "face")
+                      setSelectedPerson(
+                        e.target.value ? Number(e.target.value) : undefined,
+                      );
+                    else
+                      setSelectedBody(
+                        e.target.value ? Number(e.target.value) : undefined,
+                      );
+                    setPage(1);
+                  }}
+                  style={filterSelectStyle}
+                >
+                  <option value="">
+                    {searchMode === "face" ? "全部人脸身份" : "全部人形身份"}
+                  </option>
+                  {searchMode === "face"
+                    ? persons.map((p: any) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label} (
+                          {getIdentityCategoryLabel(String(p.category || "unknown"), categories)}
+                          )
+                        </option>
+                      ))
+                    : bodies.map((b: any) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                          {b.linkedFaceLabel ? ` -> ${b.linkedFaceLabel}` : ""}
+                        </option>
+                      ))}
+                </select>
+              </div>
+            ) : (
+              <>
+                <div style={filterGroupStyle}>
+                  <AlertTriangle size={14} color="var(--text-muted)" />
+                  <select
+                    value={selectedEventType}
+                    onChange={(e) => {
+                      setSelectedEventType(e.target.value);
+                      setPage(1);
+                    }}
+                    style={filterSelectStyle}
+                  >
+                    <option value="">全部事件类型</option>
+                    {Object.entries(EVENT_TYPE_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
                       </option>
                     ))}
-              </select>
-            </div>
+                  </select>
+                </div>
+                <div style={filterGroupStyle}>
+                  <select
+                    value={selectedSeverity}
+                    onChange={(e) => {
+                      setSelectedSeverity(e.target.value);
+                      setPage(1);
+                    }}
+                    style={filterSelectStyle}
+                  >
+                    <option value="">全部风险等级</option>
+                    <option value="low">低危</option>
+                    <option value="medium">中危</option>
+                    <option value="high">高危</option>
+                  </select>
+                </div>
+                <div style={filterGroupStyle}>
+                  <select
+                    value={selectedReviewed}
+                    onChange={(e) => {
+                      setSelectedReviewed(e.target.value);
+                      setPage(1);
+                    }}
+                    style={filterSelectStyle}
+                  >
+                    <option value="">全部查看状态</option>
+                    <option value="false">未查看</option>
+                    <option value="true">已查看</option>
+                  </select>
+                </div>
+              </>
+            )}
             <div style={filterGroupStyle}>
               <Camera size={14} color="var(--text-muted)" />
               <select
@@ -333,6 +482,9 @@ export default function SearchPage() {
               onClick={() => {
                 setSelectedPerson(undefined);
                 setSelectedBody(undefined);
+                setSelectedEventType("");
+                setSelectedSeverity("");
+                setSelectedReviewed("");
                 setSelectedCamera(undefined);
                 setDateFrom("");
                 setDateTo("");
@@ -502,7 +654,9 @@ export default function SearchPage() {
                             marginTop: 2,
                           }}
                         >
-                          持续 {formatDuration(r.durationSec)} · {r.detectionCount || 0} 帧
+                          {r.identityType === "event"
+                            ? `${severityLabels[r.severity || ""] || "风险"} · ${r.reviewed ? "已查看" : "未查看"}`
+                            : `持续 ${formatDuration(r.durationSec)} · ${r.detectionCount || 0} 帧`}
                         </div>
                         <div
                           style={{
@@ -587,7 +741,10 @@ export default function SearchPage() {
                           style={{ fontSize: 11, color: "var(--text-muted)" }}
                         >
                           {r.cameraName} ·{" "}
-                          {new Date(r.startTime || r.timestamp).toLocaleString("zh-CN")} · 持续 {formatDuration(r.durationSec)}
+                          {new Date(r.startTime || r.timestamp).toLocaleString("zh-CN")} ·{" "}
+                          {r.identityType === "event"
+                            ? `${severityLabels[r.severity || ""] || "风险"} · ${r.reviewed ? "已查看" : "未查看"}`
+                            : `持续 ${formatDuration(r.durationSec)}`}
                         </div>
                       </div>
                       <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -657,6 +814,18 @@ export default function SearchPage() {
               frameOffsetSec={selectedResult.frameOffsetSec}
               startOffsetSec={selectedResult.startOffsetSec}
               endOffsetSec={selectedResult.endOffsetSec}
+              overlayMode={
+                selectedResult.identityType === "event"
+                  ? "event"
+                  : selectedResult.identityType === "body"
+                    ? "body"
+                    : "face"
+              }
+              overlaySourceId={
+                selectedResult.identityType === "event"
+                  ? selectedResult.id
+                  : selectedResult.appearanceId
+              }
               onClose={() => setSelectedResult(null)}
             />
             {/* Event info */}
@@ -679,24 +848,63 @@ export default function SearchPage() {
                   lineHeight: 1.8,
                 }}
               >
-                <div>
-                  {selectedResult.identityType === "body"
-                    ? "人形身份"
-                    : "人脸身份"}
-                  :{" "}
-                  <span style={{ color: "var(--text-primary)" }}>
-                    {selectedResult.identityLabel ||
-                      selectedResult.personLabel ||
-                      "未匹配身份"}
-                  </span>
-                </div>
-                {selectedResult.linkedFaceLabel && (
-                  <div>
-                    关联人脸:{" "}
-                    <span style={{ color: "var(--text-primary)" }}>
-                      {selectedResult.linkedFaceLabel}
-                    </span>
-                  </div>
+                {selectedResult.identityType === "event" ? (
+                  <>
+                    <div>
+                      事件类型:{" "}
+                      <span style={{ color: "var(--text-primary)" }}>
+                        {selectedResult.identityLabel || "危险事件"}
+                      </span>
+                    </div>
+                    <div>
+                      风险等级:{" "}
+                      <span style={{ color: "var(--text-primary)" }}>
+                        {severityLabels[selectedResult.severity || ""] || "未记录"}
+                      </span>
+                    </div>
+                    <div>
+                      状态:{" "}
+                      <span style={{ color: "var(--text-primary)" }}>
+                        {selectedResult.reviewed ? "已查看" : "未查看"}
+                      </span>
+                    </div>
+                    <div>
+                      涉及人物:{" "}
+                      <span style={{ color: "var(--text-primary)" }}>
+                        {selectedResult.personLabels?.length
+                          ? selectedResult.personLabels.join(", ")
+                          : "未关联人物"}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      {selectedResult.identityType === "body"
+                        ? "人形身份"
+                        : "人脸身份"}
+                      :{" "}
+                      <span style={{ color: "var(--text-primary)" }}>
+                        {selectedResult.identityLabel ||
+                          selectedResult.personLabel ||
+                          "未匹配身份"}
+                      </span>
+                    </div>
+                    {selectedResult.linkedFaceLabel && (
+                      <div>
+                        关联人脸:{" "}
+                        <span style={{ color: "var(--text-primary)" }}>
+                          {selectedResult.linkedFaceLabel}
+                        </span>
+                      </div>
+                    )}
+                    <div>
+                      检测帧数:{" "}
+                      <span style={{ color: "var(--text-primary)" }}>
+                        {selectedResult.detectionCount || 0}
+                      </span>
+                    </div>
+                  </>
                 )}
                 <div>
                   摄像头:{" "}
@@ -705,25 +913,19 @@ export default function SearchPage() {
                   </span>
                 </div>
                 <div>
-                  首次出现:{" "}
+                  {selectedResult.identityType === "event" ? "开始时间" : "首次出现"}:{" "}
                   <span style={{ color: "var(--text-primary)" }}>
                     {new Date(selectedResult.startTime || selectedResult.timestamp).toLocaleString("zh-CN")}
                   </span>
                 </div>
                 {selectedResult.endTime && (
                   <div>
-                    持续时间:{" "}
+                    {selectedResult.identityType === "event" ? "命中时间段" : "持续时间"}:{" "}
                     <span style={{ color: "var(--text-primary)" }}>
                       {formatDuration(selectedResult.durationSec)}（至 {new Date(selectedResult.endTime).toLocaleString("zh-CN")}）
                     </span>
                   </div>
                 )}
-                <div>
-                  检测帧数:{" "}
-                  <span style={{ color: "var(--text-primary)" }}>
-                    {selectedResult.detectionCount || 0}
-                  </span>
-                </div>
                 <div>
                   录像:{" "}
                   <span style={{ color: "var(--text-primary)" }}>

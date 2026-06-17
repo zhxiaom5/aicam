@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS events (
     end_time TEXT,
     person_ids TEXT DEFAULT '[]',
     detection_ids TEXT DEFAULT '[]',
+    bbox TEXT DEFAULT '[]',
     confidence REAL DEFAULT 0,
     snapshot_path TEXT DEFAULT '',
     reviewed INTEGER DEFAULT 0
@@ -138,6 +139,7 @@ CREATE TABLE IF NOT EXISTS analysis_tasks (
     error_message TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now')),
     started_at TEXT,
-    completed_at TEXT
+    completed_at TEXT,
+    performance_json TEXT DEFAULT ''
 );
 `

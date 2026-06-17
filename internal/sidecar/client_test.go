@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -59,8 +60,10 @@ func TestClientDetect(t *testing.T) {
 			Persons: []PersonDet{
 				{BBox: [4]float64{100, 200, 300, 400}, Confidence: 0.85},
 			},
-			Faces: []FaceDet{},
-			Poses: []PoseDet{},
+			Faces:   []FaceDet{},
+			Poses:   []PoseDet{},
+			Timings: map[string]float64{"total_ms": 12.3},
+			Counts:  map[string]int{"persons": 1},
 		})
 	})
 
@@ -79,6 +82,26 @@ func TestClientDetect(t *testing.T) {
 	}
 	if result.Persons[0].Confidence != 0.85 {
 		t.Errorf("expected confidence 0.85, got %f", result.Persons[0].Confidence)
+	}
+	if result.Timings["total_ms"] != 12.3 {
+		t.Errorf("expected timing total_ms=12.3, got %f", result.Timings["total_ms"])
+	}
+}
+
+func TestClientDetectNon2xxIncludesError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/detect", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "GPU-only mode unavailable", http.StatusServiceUnavailable)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewClient("127.0.0.1", 0)
+	client.BaseURL = server.URL
+
+	_, err := client.Detect([]byte{0xFF, 0xD8})
+	if err == nil {
+		t.Fatalf("expected non-2xx error")
 	}
 }
 
@@ -149,5 +172,20 @@ func TestLifecycleManagerConfig(t *testing.T) {
 	}
 	if cfg.VenvPath != "pyserver/venv" {
 		t.Errorf("expected default venv pyserver/venv, got %s", cfg.VenvPath)
+	}
+}
+
+func TestLifecycleCommandIncludesInferenceEnvironment(t *testing.T) {
+	cfg := DefaultLifecycleConfig()
+	cfg.BackendMode = "nvidia_cuda"
+	cfg.GPUDeviceID = "1"
+	m := NewLifecycleManager(cfg)
+	cmd := m.buildCommand()
+	env := strings.Join(cmd.Env, "\n")
+	if !strings.Contains(env, "AICAM_INFERENCE_BACKEND=cuda") {
+		t.Fatalf("expected CUDA backend env, got %s", env)
+	}
+	if !strings.Contains(env, "AICAM_CUDA_DEVICE_ID=1") {
+		t.Fatalf("expected CUDA device env, got %s", env)
 	}
 }

@@ -87,6 +87,8 @@ func (d *Database) migrate() error {
 		{"detections", "body_identity_id", "ALTER TABLE detections ADD COLUMN body_identity_id INTEGER"},
 		{"detections", "body_embedding", "ALTER TABLE detections ADD COLUMN body_embedding BLOB"},
 		{"detections", "body_match_confidence", "ALTER TABLE detections ADD COLUMN body_match_confidence REAL DEFAULT 0"},
+		{"events", "bbox", "ALTER TABLE events ADD COLUMN bbox TEXT DEFAULT '[]'"},
+		{"analysis_tasks", "performance_json", "ALTER TABLE analysis_tasks ADD COLUMN performance_json TEXT DEFAULT ''"},
 	}
 
 	for _, m := range migrations {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Check, Merge, Pencil, Search, Users, Video } from "lucide-react";
+import { Check, Merge, Pencil, Search, Users, Video, X } from "lucide-react";
 import AppearanceTrend from "../components/AppearanceTrend";
 import {
   getSettings,
@@ -43,10 +43,22 @@ export default function PersonsPage() {
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [previewPerson, setPreviewPerson] = useState<any | null>(null);
 
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (!previewPerson) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setPreviewPerson(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [previewPerson]);
 
   async function load() {
     const [peopleData, systemStatus, settings] = await Promise.all([
@@ -178,18 +190,32 @@ export default function PersonsPage() {
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   {person.thumbnailUrl ? (
-                    <img
-                      src={person.thumbnailUrl}
-                      alt={person.label}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPerson(person)}
+                      aria-label={`预览 ${person.label}`}
                       style={{
-                        width: 40,
-                        height: 40,
+                        padding: 0,
+                        border: 0,
+                        background: "transparent",
+                        cursor: "zoom-in",
                         borderRadius: 10,
-                        objectFit: "cover",
-                        border: "1px solid var(--border-color)",
-                        background: "#0a0a0a",
                       }}
-                    />
+                    >
+                      <img
+                        src={person.thumbnailUrl}
+                        alt={person.label}
+                        style={{
+                          width: 40,
+                          height: 40,
+                          borderRadius: 10,
+                          objectFit: "cover",
+                          border: "1px solid var(--border-color)",
+                          background: "#0a0a0a",
+                          display: "block",
+                        }}
+                      />
+                    </button>
                   ) : (
                     <div
                       style={{
@@ -251,6 +277,15 @@ export default function PersonsPage() {
                 >
                   <Video size={14} /> 查看录像
                 </button>
+                {person.thumbnailUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPerson(person)}
+                    style={actionBtn}
+                  >
+                    <Users size={14} /> 查看大图
+                  </button>
+                )}
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
                     defaultValue={person.label}
@@ -328,6 +363,57 @@ export default function PersonsPage() {
           </div>
         )}
       </div>
+      {previewPerson && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="人脸预览"
+          onClick={() => setPreviewPerson(null)}
+          style={modalOverlayStyle}
+        >
+          <div
+            onClick={(event) => event.stopPropagation()}
+            style={modalContentStyle}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                marginBottom: 12,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>人脸预览</div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                  {previewPerson.label} · {previewPerson.faceCount || 0} 次出现
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPerson(null)}
+                style={smallBtn}
+              >
+                <X size={14} />
+                关闭
+              </button>
+            </div>
+            <div style={previewImageFrameStyle}>
+              <img
+                src={previewPerson.thumbnailUrl}
+                alt={`${previewPerson.label} 大图`}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "70vh",
+                  objectFit: "contain",
+                  borderRadius: 10,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -365,9 +451,43 @@ const smallBtn: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  width: 34,
+  minWidth: 34,
   borderRadius: 6,
   border: "1px solid var(--border-color)",
   background: "transparent",
   color: "var(--text-secondary)",
+  gap: 6,
+  padding: "7px 9px",
+  cursor: "pointer",
+};
+
+const modalOverlayStyle: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 50,
+  background: "rgba(0,0,0,0.72)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: 24,
+};
+
+const modalContentStyle: React.CSSProperties = {
+  width: "min(760px, 96vw)",
+  borderRadius: 12,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-secondary)",
+  padding: 16,
+  boxShadow: "0 24px 80px rgba(0,0,0,0.45)",
+};
+
+const previewImageFrameStyle: React.CSSProperties = {
+  minHeight: 280,
+  borderRadius: 10,
+  border: "1px solid var(--border-color)",
+  background: "#05070b",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  overflow: "hidden",
 };

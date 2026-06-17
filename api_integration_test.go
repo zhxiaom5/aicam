@@ -371,16 +371,24 @@ func TestGetTasksEndpoint(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	var tasks []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&tasks); err != nil {
+	var page map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 
-	if len(tasks) != 1 {
-		t.Fatalf("expected 1 task, got %d", len(tasks))
+	items, ok := page["items"].([]any)
+	if !ok {
+		t.Fatalf("expected items array, got %#v", page["items"])
 	}
-	if tasks[0]["camera_name"] != "客厅" {
-		t.Fatalf("expected camera_name 客厅, got %#v", tasks[0]["camera_name"])
+	if len(items) != 1 {
+		t.Fatalf("expected 1 task, got %d", len(items))
+	}
+	task, ok := items[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected task object, got %#v", items[0])
+	}
+	if task["camera_name"] != "客厅" {
+		t.Fatalf("expected camera_name 客厅, got %#v", task["camera_name"])
 	}
 }
 

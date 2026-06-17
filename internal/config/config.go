@@ -23,6 +23,9 @@ type SurveillanceConfig struct {
 
 type AnalysisConfig struct {
 	FPS                          int     `yaml:"fps"`
+	FrameIntervalSec             float64 `yaml:"frame_interval_sec"`
+	FrameExtractionMode          string  `yaml:"frame_extraction_mode"`
+	SeekBatchSize                int     `yaml:"seek_batch_size"`
 	DetectionConfidence          float64 `yaml:"detection_confidence"`
 	FaceConfidence               float64 `yaml:"face_confidence"`
 	FaceMinClusterSamples        int     `yaml:"face_min_cluster_samples"`
@@ -59,6 +62,8 @@ type SidecarConfig struct {
 	Port              int    `yaml:"port"`
 	VenvPath          string `yaml:"venv_path"`
 	PythonBin         string `yaml:"python_bin"`
+	BackendMode       string `yaml:"backend_mode"`
+	GPUDeviceID       string `yaml:"gpu_device_id"`
 	AutoInstall       bool   `yaml:"auto_install"`
 	StartupTimeoutSec int    `yaml:"startup_timeout_sec"`
 	MaxRestarts       int    `yaml:"max_restarts"`
@@ -79,6 +84,9 @@ func DefaultConfig() *Config {
 		},
 		Analysis: AnalysisConfig{
 			FPS:                          1,
+			FrameIntervalSec:             1,
+			FrameExtractionMode:          "fps",
+			SeekBatchSize:                4,
 			DetectionConfidence:          0.5,
 			FaceConfidence:               0.65,
 			FaceMinClusterSamples:        5,
@@ -102,6 +110,8 @@ func DefaultConfig() *Config {
 			Port:              9090,
 			VenvPath:          "pyserver/venv",
 			PythonBin:         "",
+			BackendMode:       "auto",
+			GPUDeviceID:       "",
 			AutoInstall:       true,
 			StartupTimeoutSec: 30,
 			MaxRestarts:       3,

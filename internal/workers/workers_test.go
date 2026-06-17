@@ -2,12 +2,18 @@ package workers
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aicam/internal/db"
 )
@@ -229,6 +235,60 @@ func TestNextJPEG(t *testing.T) {
 	}
 }
 
+func TestFrameReaderBuffersUnderlyingPipeReads(t *testing.T) {
+	frame1 := createTestJPEG(80, 80, color.RGBA{255, 0, 0, 255})
+	frame2 := createTestJPEG(80, 80, color.RGBA{0, 255, 0, 255})
+	pipeData := append(frame1, frame2...)
+	counting := &countingReader{reader: bytes.NewReader(pipeData)}
+	reader := newFrameReader(counting)
+
+	if _, err := nextJPEG(reader); err != nil {
+		t.Fatalf("first frame: %v", err)
+	}
+	if _, err := nextJPEG(reader); err != nil {
+		t.Fatalf("second frame: %v", err)
+	}
+	if counting.reads >= len(pipeData)/8 {
+		t.Fatalf("expected buffered pipe reads, got %d reads for %d bytes", counting.reads, len(pipeData))
+	}
+}
+
+func TestStreamJPEGFramesDrainsAhead(t *testing.T) {
+	frame1 := createTestJPEG(80, 80, color.RGBA{255, 0, 0, 255})
+	frame2 := createTestJPEG(80, 80, color.RGBA{0, 255, 0, 255})
+	frame3 := createTestJPEG(80, 80, color.RGBA{0, 0, 255, 255})
+	pipeData := append(append(frame1, frame2...), frame3...)
+	stream := streamJPEGFrames(newFrameReader(bytes.NewReader(pipeData)), 4)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(stream) < 4 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := len(stream); got < 4 {
+		t.Fatalf("expected reader goroutine to drain frames and EOF before consumption, queued=%d", got)
+	}
+
+	var frames int
+	for item := range stream {
+		if item.Err != nil {
+			if item.Err != io.EOF {
+				t.Fatalf("unexpected stream error: %v", item.Err)
+			}
+			break
+		}
+		if len(item.JPEGData) < 100 {
+			t.Fatalf("expected JPEG payload, got %d bytes", len(item.JPEGData))
+		}
+		if item.ReadDuration <= 0 {
+			t.Fatalf("expected read duration to be recorded")
+		}
+		frames++
+	}
+	if frames != 3 {
+		t.Fatalf("expected 3 frames, got %d", frames)
+	}
+}
+
 // TestNextJPEGInvalidData verifies the reader handles non-JPEG data gracefully.
 func TestNextJPEGInvalidData(t *testing.T) {
 	reader := bytes.NewReader([]byte{0x00, 0x01, 0x02, 0x03})
@@ -236,6 +296,16 @@ func TestNextJPEGInvalidData(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for invalid JPEG data")
 	}
+}
+
+type countingReader struct {
+	reader *bytes.Reader
+	reads  int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	r.reads++
+	return r.reader.Read(p)
 }
 
 func createTestJPEG(w, h int, c color.Color) []byte {
@@ -254,5 +324,169 @@ func TestFrameTimestampUsesVideoStartTime(t *testing.T) {
 	got := frameTimestamp("2026-04-01T19:36:44Z", 15.0)
 	if got != "2026-04-01T19:36:59Z" {
 		t.Fatalf("expected video-relative timestamp, got %s", got)
+	}
+}
+
+func TestBuildFFmpegFrameArgsUsesFrameInterval(t *testing.T) {
+	args := strings.Join(buildFFmpegFrameArgs("/tmp/video.mp4", 0, 2, "fps"), " ")
+	if !strings.Contains(args, "-vf fps=0.5,scale=1280:720") {
+		t.Fatalf("expected fps=0.5 filter, got %s", args)
+	}
+	if strings.Contains(args, "-skip_frame nokey") {
+		t.Fatalf("fps mode should not skip non-key frames: %s", args)
+	}
+	if got := frameOffsetForMode("fps", 3, 6, nil); got != 6 {
+		t.Fatalf("expected sequential offset 6, got %f", got)
+	}
+}
+
+func TestBuildFFmpegFrameArgsUsesKeyframes(t *testing.T) {
+	args := strings.Join(buildFFmpegFrameArgs("/tmp/video.mp4", 0, 1, "keyframe"), " ")
+	if !strings.Contains(args, "-skip_frame nokey") {
+		t.Fatalf("expected keyframe mode to skip non-key frames, got %s", args)
+	}
+	if !strings.Contains(args, "-vf scale=1280:720,setpts=N/TB") {
+		t.Fatalf("expected keyframe filter without fps, got %s", args)
+	}
+	offsets := []float64{0, 2.5, 5}
+	if got := frameOffsetForMode("keyframe", 1, 1, offsets); got != 2.5 {
+		t.Fatalf("expected keyframe offset 2.5, got %f", got)
+	}
+}
+
+func TestSeekFrameOffsetUsesExtractedOffset(t *testing.T) {
+	frame := ffmpegFrame{FrameOffset: 42.5, HasOffset: true}
+	if got := frameOffsetForFrame(frame, "seek", 0, 0, nil); got != 42.5 {
+		t.Fatalf("expected seek frame offset 42.5, got %f", got)
+	}
+}
+
+func TestSeekOffsetBatches(t *testing.T) {
+	var got [][]float64
+	for batch := range seekOffsetBatches(0, 7, 2, 4) {
+		got = append(got, batch)
+	}
+	want := [][]float64{{0, 2, 4, 6}}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d batches, got %d: %#v", len(want), len(got), got)
+	}
+	for i := range want[0] {
+		if got[0][i] != want[0][i] {
+			t.Fatalf("unexpected offsets: %#v", got)
+		}
+	}
+
+	got = nil
+	for batch := range seekOffsetBatches(1, 10, 2, 3) {
+		got = append(got, batch)
+	}
+	if len(got) != 2 || len(got[0]) != 3 || len(got[1]) != 2 {
+		t.Fatalf("expected batches [1 3 5] [7 9], got %#v", got)
+	}
+}
+
+func TestBuildSeekBatchArgsUsesMultipleSeekInputs(t *testing.T) {
+	args := buildSeekBatchArgs("/tmp/video.mp4", []float64{0, 2, 4, 6}, []string{
+		"/tmp/000.jpg",
+		"/tmp/001.jpg",
+		"/tmp/002.jpg",
+		"/tmp/003.jpg",
+	})
+	joined := strings.Join(args, " ")
+	if strings.Count(joined, "-ss") != 4 {
+		t.Fatalf("expected 4 seek inputs, got %s", joined)
+	}
+	if strings.Count(joined, "/tmp/video.mp4") != 4 {
+		t.Fatalf("expected file path once per input, got %s", joined)
+	}
+	if strings.Count(joined, "-map") != 4 || strings.Count(joined, "-frames:v 1") != 4 {
+		t.Fatalf("expected each output to map one input and one frame, got %s", joined)
+	}
+	for _, output := range []string{"/tmp/000.jpg", "/tmp/001.jpg", "/tmp/002.jpg", "/tmp/003.jpg"} {
+		if !strings.Contains(joined, output) {
+			t.Fatalf("expected output %s in args, got %s", output, joined)
+		}
+	}
+}
+
+func TestSeekBatchSizeSettingClampsRange(t *testing.T) {
+	if got := seekBatchSizeSetting(map[string]interface{}{"seek_batch_size": 8}); got != 8 {
+		t.Fatalf("expected seek batch size 8, got %d", got)
+	}
+	if got := seekBatchSizeSetting(map[string]interface{}{"seek_batch_size": 0}); got != 1 {
+		t.Fatalf("expected seek batch size to clamp to 1, got %d", got)
+	}
+	if got := seekBatchSizeSetting(map[string]interface{}{"seek_batch_size": 99}); got != 16 {
+		t.Fatalf("expected seek batch size to clamp to 16, got %d", got)
+	}
+}
+
+func TestSidecarDetectClientBatchDetect(t *testing.T) {
+	var seenMultipart bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/batch-detect" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		seenMultipart = len(r.MultipartForm.File["frames"]) == 2
+		_ = json.NewEncoder(w).Encode(batchDetectResponse{
+			Frames: []detectFrameResponse{
+				{FrameID: 7, detectResponse: detectResponse{Counts: map[string]int{"persons": 1}}},
+				{FrameID: 8, detectResponse: detectResponse{Counts: map[string]int{"persons": 1}}},
+			},
+			Timings: map[string]float64{"total_ms": 12.3},
+		})
+	}))
+	defer server.Close()
+
+	client := NewSidecarDetectClient(server.URL)
+	frames, timings, err := client.BatchDetect([]detectFrameRequest{
+		{FrameID: 7, JPEGData: []byte{0xff, 0xd8, 0xff, 0xd9}},
+		{FrameID: 8, JPEGData: []byte{0xff, 0xd8, 0xff, 0xd9}},
+	})
+	if err != nil {
+		t.Fatalf("BatchDetect: %v", err)
+	}
+	if !seenMultipart {
+		t.Fatalf("expected multipart frames")
+	}
+	if len(frames) != 2 || frames[0].FrameID != 7 || timings["total_ms"] != 12.3 {
+		t.Fatalf("unexpected batch result frames=%#v timings=%#v", frames, timings)
+	}
+}
+
+func TestSidecarDetectClientBatchRecognize(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/batch-recognize" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		if got := len(r.MultipartForm.File["crops"]); got != 2 {
+			t.Fatalf("expected 2 crops, got %d", got)
+		}
+		_ = json.NewEncoder(w).Encode(batchRecognizeResponse{
+			Crops: []recognizeCropResponse{
+				{CropID: 1, Embedding: []float32{0.1, 0.2}},
+				{CropID: 2, Embedding: []float32{0.3, 0.4}},
+			},
+			Timings: map[string]float64{"total_ms": 4.5},
+		})
+	}))
+	defer server.Close()
+
+	client := NewSidecarDetectClient(server.URL)
+	results, timings, err := client.BatchRecognize([]recognizeRequest{
+		{CropID: 1, JPEGData: []byte{0xff, 0xd8, 0xff, 0xd9}},
+		{CropID: 2, JPEGData: []byte{0xff, 0xd8, 0xff, 0xd9}},
+	})
+	if err != nil {
+		t.Fatalf("BatchRecognize: %v", err)
+	}
+	if len(results) != 2 || len(results[1].Embedding) != 2 || timings["total_ms"] != 4.5 {
+		t.Fatalf("unexpected batch recognize result=%#v timings=%#v", results, timings)
 	}
 }

@@ -1,24 +1,32 @@
 import unittest
+from unittest.mock import patch
 
 from pyserver.models.detector import PersonDetector
 from pyserver.models.body_recognizer import BodyRecognizer
 from pyserver.models.face_detector import FaceDetector
 from pyserver.models.face_recognizer import FaceRecognizer
 from pyserver.models.pose_estimator import PoseEstimator
-from pyserver.models.runtime import build_model_status, is_coreml_primary_provider
+from pyserver.models.runtime import build_model_status, is_gpu_primary_provider, normalize_backend
 
 
 class RuntimePolicyTests(unittest.TestCase):
     def test_coreml_with_aux_cpu_nodes_is_accepted(self):
-        self.assertTrue(is_coreml_primary_provider(["CoreMLExecutionProvider", "CPUExecutionProvider"]))
+        self.assertTrue(is_gpu_primary_provider(["CoreMLExecutionProvider", "CPUExecutionProvider"], "coreml"))
 
     def test_cpu_only_is_rejected(self):
-        self.assertFalse(is_coreml_primary_provider(["CPUExecutionProvider"]))
+        self.assertFalse(is_gpu_primary_provider(["CPUExecutionProvider"], "coreml"))
+
+    def test_cuda_with_aux_cpu_nodes_is_accepted(self):
+        self.assertTrue(is_gpu_primary_provider(["CUDAExecutionProvider", "CPUExecutionProvider"], "cuda"))
+
+    def test_normalize_backend_maps_public_modes(self):
+        self.assertEqual(normalize_backend("mac_coreml"), "coreml")
+        self.assertEqual(normalize_backend("nvidia_cuda"), "cuda")
 
     def test_build_model_status_reports_coreml_ready(self):
         status = build_model_status(
             providers=["CoreMLExecutionProvider", "CPUExecutionProvider"],
-            expected_device="coreml",
+            expected_backend="coreml",
             error="",
         )
         self.assertTrue(status["ready"])
@@ -28,7 +36,7 @@ class RuntimePolicyTests(unittest.TestCase):
     def test_build_model_status_rejects_cpu_session(self):
         status = build_model_status(
             providers=["CPUExecutionProvider"],
-            expected_device="coreml",
+            expected_backend="coreml",
             error="fell back",
         )
         self.assertFalse(status["ready"])
@@ -50,7 +58,8 @@ class DetectorDefaultsTests(unittest.TestCase):
         detector = FaceDetector()
         detector._session = object()
         detector._providers = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
-        status = detector.status()
+        with patch.dict("os.environ", {"AICAM_INFERENCE_BACKEND": "coreml"}):
+            status = detector.status()
         self.assertTrue(status["ready"])
         self.assertTrue(status["gpu"])
         self.assertEqual(status["mode"], "coreml")
@@ -59,7 +68,8 @@ class DetectorDefaultsTests(unittest.TestCase):
         recognizer = FaceRecognizer()
         recognizer._session = object()
         recognizer._providers = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
-        status = recognizer.status()
+        with patch.dict("os.environ", {"AICAM_INFERENCE_BACKEND": "coreml"}):
+            status = recognizer.status()
         self.assertTrue(status["ready"])
         self.assertTrue(status["gpu"])
         self.assertEqual(status["mode"], "coreml")
@@ -68,7 +78,8 @@ class DetectorDefaultsTests(unittest.TestCase):
         recognizer = BodyRecognizer()
         recognizer._session = object()
         recognizer._providers = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
-        status = recognizer.status()
+        with patch.dict("os.environ", {"AICAM_INFERENCE_BACKEND": "coreml"}):
+            status = recognizer.status()
         self.assertTrue(status["ready"])
         self.assertTrue(status["gpu"])
         self.assertEqual(status["mode"], "coreml")

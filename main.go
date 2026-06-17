@@ -89,6 +89,14 @@ func main() {
 
 	// Python sidecar
 	sidecarCfg := cfg.Sidecar
+	if settings, err := database.GetSettings(); err == nil {
+		if mode, ok := settings["inference_backend_mode"].(string); ok && mode != "" {
+			sidecarCfg.BackendMode = mode
+		}
+		if deviceID, ok := settings["inference_gpu_device_id"].(string); ok {
+			sidecarCfg.GPUDeviceID = deviceID
+		}
+	}
 	lifecycleCfg := sidecar.LifecycleConfig{
 		Host:           sidecarCfg.Host,
 		Port:           sidecarCfg.Port,
@@ -96,6 +104,8 @@ func main() {
 		PythonBin:      sidecarCfg.PythonBin,
 		MaxRestart:     sidecarCfg.MaxRestarts,
 		StartupTimeout: time.Duration(sidecarCfg.StartupTimeoutSec) * time.Second,
+		BackendMode:    sidecarCfg.BackendMode,
+		GPUDeviceID:    sidecarCfg.GPUDeviceID,
 	}
 	lifecycleMgr := sidecar.NewLifecycleManager(lifecycleCfg)
 
@@ -119,6 +129,10 @@ func main() {
 	}
 	// Run initial scan
 	go func() {
+		if err := lifecycleMgr.Client().WaitReady(time.Duration(sidecarCfg.StartupTimeoutSec) * time.Second); err != nil {
+			log.Printf("initial scan delayed: sidecar not ready: %v", err)
+			return
+		}
 		result := scanner.Scan()
 		log.Printf("initial scan: %d cameras, %d new videos", result.CamerasFound, result.NewVideos)
 		if len(result.Errors) > 0 {

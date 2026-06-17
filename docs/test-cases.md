@@ -295,6 +295,39 @@
 - **期望结果**: 任务被标记为 `error`，并写入明确 `GPU-only mode: ...` 错误；不得长时间停留在 `processing`
 - **覆盖风险**: 任务队列假运行、CPU 慢跑、页面误显示为分析中
 
+## TC-GPU-017: 全局推理后端设置保存与校验 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 空库或已有库
+- **步骤**:
+  1. 保存 `inference_backend_mode=auto`
+  2. 保存 `inference_backend_mode=nvidia_cuda` 且 `inference_gpu_device_id=1`
+  3. 保存非法后端值
+- **期望结果**: 合法配置可读取；非法配置返回 400；设置页可展示当前选择
+- **覆盖风险**: 三类检测后端配置不一致、非法配置导致 sidecar 启动失败
+
+## TC-GPU-018: NVIDIA 多卡自动推荐 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: mock `nvidia-smi` 返回 RTX 3060、RTX 2060、GTX 1060
+- **步骤**:
+  1. 调用 `GET /api/system/gpu-devices`
+  2. 检查推荐后端和推荐设备
+- **期望结果**: `recommended_backend=nvidia_cuda`，推荐总显存最大的 RTX 3060
+- **覆盖风险**: Windows/NAS 多卡环境自动选择较弱显卡
+
+## TC-GPU-019: CUDA provider 满足 GPU-only 门禁 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: sidecar `/status` 返回 `mode=cuda` 且各模型 `gpu=true`
+- **步骤**:
+  1. Scheduler 或 rescan 入口执行 GPU-only 校验
+- **期望结果**: CUDA 状态通过门禁；CPU/unavailable 仍被拒绝
+- **覆盖风险**: 新增 NVIDIA 后端后仍被旧 CoreML-only 规则误拦截
+
 ## TC-FACE-017: SCRFD 预处理、CoreML 输出与坐标解码正确 [ ]
 
 - **关联**: FEAT-001
@@ -438,6 +471,31 @@
 - **期望结果**: 切换后调用不同 API、不同身份下拉源、不同详情文案
 - **覆盖风险**: UI 虽有切换但仍只调用人脸接口
 
+## TC-SEARCH-028B: 录像检索危险事件模式 [ ]
+
+- **关联**: FEAT-008, FEAT-009
+- **层级**: 前端测试
+- **前置条件**: `/api/search/events` 返回真实事件或真实空数组
+- **步骤**:
+  1. 打开 `/search`
+  2. 切换到 `危险事件搜索`
+  3. 使用事件类型、风险等级、查看状态、摄像头和日期筛选
+  4. 点击一条事件结果
+- **期望结果**: 页面调用 `/api/search/events`；筛选区不展示人脸/人形身份下拉；结果卡片展示事件类型、风险等级、状态和关联录像；播放器跳转到事件 `start_offset_sec` 并使用事件 overlay
+- **覆盖风险**: 危险事件只能在事件页查看，无法在统一录像检索体验中检索和回放
+
+## TC-SEARCH-028C: 事件详情跳转录像检索事件模式 [ ]
+
+- **关联**: FEAT-008, FEAT-009
+- **层级**: 前端测试
+- **前置条件**: 事件详情页存在一条真实事件
+- **步骤**:
+  1. 打开 `/events?event_id=<id>`
+  2. 点击“打开录像检索”
+  3. 检查跳转后的 URL 与选中结果
+- **期望结果**: 跳转到 `/search?mode=event&event_id=<id>`，并携带事件摄像头和日期范围；录像检索页自动选中该事件
+- **覆盖风险**: 从事件页进入检索时丢失上下文，只能看到无筛选的默认人脸检索
+
 ## TC-E2E-066: 人形管理真实空状态或真实候选身份 [ ]
 
 - **关联**: FEAT-013
@@ -529,6 +587,30 @@
   2. 打开 `/bodies`
 - **期望结果**: 卡片优先渲染真实缩略图；仅在无图时回退图标占位
 - **覆盖风险**: 数据存在但 UI 未消费图片字段
+
+## TC-UI-030: 人脸管理缩略图可点击放大预览 [x]
+
+- **关联**: FEAT-010
+- **层级**: 前端测试
+- **前置条件**: `/api/persons` 返回带 `thumbnailUrl` 的人脸身份
+- **步骤**:
+  1. 打开 `/persons`
+  2. 点击某个人脸卡片的代表缩略图或“查看大图”
+  3. 点击关闭按钮
+- **期望结果**: 页面弹出居中的大图预览框，显示更大尺寸人脸图片和身份名；关闭后回到列表，不影响打标、分类和查看录像操作
+- **覆盖风险**: 缩略图太小无法辨认身份，用户无法可靠打标
+
+## TC-UI-031: 人形管理缩略图可点击放大预览 [x]
+
+- **关联**: FEAT-013
+- **层级**: 前端测试
+- **前置条件**: `/api/bodies` 返回带 `thumbnailPath` 的人形候选身份
+- **步骤**:
+  1. 打开 `/bodies`
+  2. 点击某个人形卡片的代表缩略图或“查看大图”
+  3. 点击关闭按钮
+- **期望结果**: 页面弹出居中的大图预览框，显示更大尺寸人形图片和候选身份标签；关闭后回到列表，不影响打标、分类、关联人脸和查看录像操作
+- **覆盖风险**: 人形缩略图太小无法辨认具体人物，用户无法可靠打标或关联到人脸身份
 
 ## TC-020: 人脸聚类正确性 [ ]
 
@@ -787,10 +869,50 @@
 - **前置条件**: 前后端均运行
 - **步骤**:
   1. 打开设置页
-  2. 修改抽帧频率
+  2. 修改抽帧间隔
   3. 点击保存
 - **期望结果**: 显示已保存状态
 - **覆盖风险**: 设置保存交互
+
+## TC-PERF-068: 系统设置支持 FPS、关键帧与批量 seek 抽帧模式 [x]
+
+- **关联**: FEAT-011, FEAT-012
+- **层级**: 集成测试 / 前端测试
+- **前置条件**: 系统设置接口可读写
+- **步骤**:
+  1. `GET /api/settings` 读取 `frame_extraction_mode`
+  2. `PUT /api/settings` 保存 `frame_extraction_mode=fps`
+  3. `PUT /api/settings` 保存 `frame_extraction_mode=keyframe`
+  4. `PUT /api/settings` 保存 `frame_extraction_mode=seek`
+  5. `PUT /api/settings` 保存 `seek_batch_size=4`
+  6. 在设置页切换抽帧模式、seek 批大小并保存
+- **期望结果**: 默认值为 `fps`；只接受 `fps|keyframe|seek`；`seek_batch_size` 只接受 1-16 的整数；前端设置页可见并保存该参数；Analyzer 根据该值生成对应 ffmpeg 参数
+- **覆盖风险**: 关键帧模式只存在于前端本地状态，或错误输入导致分析使用未知抽帧策略
+
+## TC-PERF-070: 批量 seek 单进程抽取多个时间点 [x]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 单元测试 / 性能回归测试
+- **前置条件**: `frame_extraction_mode=seek`, `seek_batch_size=4`, `frame_interval_sec=2`
+- **步骤**:
+  1. Analyzer 生成 offset `0,2,4,6`
+  2. 构建批量 seek ffmpeg 参数
+  3. 从输出 pipe 读取 4 张 JPEG
+  4. 检查每张 `ffmpegFrame` 的 `FrameOffset`
+- **期望结果**: 单个 ffmpeg 命令包含 4 个 `-ss/-i` 输入和 `concat` filter；输出 4 帧；每帧 offset 分别为 `0,2,4,6`
+- **覆盖风险**: seek 优化仍然每帧启动一个进程，或批量输出后丢失真实帧时间点
+
+## TC-PERF-069: FPS 抽帧模式支持 2 秒抽 1 帧 [x]
+
+- **关联**: FEAT-011, FEAT-012
+- **层级**: 单元测试 / 集成测试 / 前端测试
+- **前置条件**: `frame_extraction_mode=fps`
+- **步骤**:
+  1. `PUT /api/settings` 保存 `frame_interval_sec=2`
+  2. Analyzer 构建 ffmpeg 参数
+  3. 设置页保存抽帧间隔
+- **期望结果**: ffmpeg 使用 `fps=0.5` 等效参数；`frame_offset_sec` 按 2 秒递增；旧 `fps=1` 设置仍兼容为 1 秒间隔
+- **覆盖风险**: UI 显示为间隔但后端仍按每秒帧数理解，导致实际抽帧密度错误
 
 ## TC-049: 多录像目录设置读写 [ ]
 
@@ -1195,6 +1317,30 @@
 - **期望结果**: 合法值可保存并回读；越界值返回 400，不写入配置
 - **覆盖风险**: 人形设置只是展示文案，或错误参数导致人形身份异常膨胀
 
+## TC-EVT-031A: 危险事件识别高级设置保存与范围校验 [ ]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: API / 前端测试
+- **前置条件**: 系统设置接口可用
+- **步骤**:
+  1. GET `/api/settings`
+  2. PUT `/api/settings` 保存 `danger_zone_confidence=0.9`、`fall_aspect_ratio_threshold=1.8`、`fall_confidence=0.7`、`child_alone_confidence=0.85`、`stranger_near_child_distance_ratio=0.2`、`stranger_near_child_confidence=0.75`
+  3. PUT 保存越界值，例如 `stranger_near_child_distance_ratio=1.5`
+- **期望结果**: 合法值可保存并回读；越界值返回 400，不写入配置
+- **覆盖风险**: 危险事件设置只是展示文案，或非法阈值进入规则引擎导致误报/漏报
+
+## TC-EVT-031B: 危险事件设置页展示真实规则参数 [ ]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 前端测试
+- **前置条件**: `/settings` 可正常加载
+- **步骤**:
+  1. 打开 `/settings`
+  2. 检查“危险事件识别设置”面板
+  3. 修改其中一项后点击“保存设置”
+- **期望结果**: 面板展示真实规则参数控件；保存时调用真实 `PUT /api/settings` 字段，而不是只改前端本地状态
+- **覆盖风险**: 页面看起来有设置项，但分析链路完全不读取
+
 ## TC-BODY-032: 同一人形多条样本聚成一个身份 [ ]
 
 - **关联**: FEAT-013
@@ -1216,6 +1362,28 @@
   1. 插入 2 条带相似 `body_embedding` 的 person detections
   2. 执行视频级人形聚类
   3. 查询 `body_identities` 和 `detections.body_identity_id`
+
+## TC-EVT-037A: 跌倒规则使用可配置宽高比阈值 [ ]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 规则单元测试
+- **前置条件**: 规则引擎支持注入 `fall_aspect_ratio_threshold`
+- **步骤**:
+  1. 使用默认阈值 `1.5` 对 `w/h=1.6` 的人形执行规则
+  2. 使用更高阈值 `2.0` 对同一人形执行规则
+- **期望结果**: 默认阈值触发 `fall`；提高阈值后不触发
+- **覆盖风险**: 设置项保存成功但规则仍使用旧硬编码 1.5
+
+## TC-EVT-037B: 陌生人靠近孩子规则使用可配置距离比例 [ ]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 规则单元测试
+- **前置条件**: 规则引擎支持注入 `stranger_near_child_distance_ratio`
+- **步骤**:
+  1. 使用默认比例 `0.15` 运行 child/stranger 邻近规则
+  2. 使用更低比例 `0.05` 对同一输入再次运行
+- **期望结果**: 默认比例触发 `stranger_near_child`；更低比例下不触发
+- **覆盖风险**: UI 中距离阈值可调，但规则判定范围不变
 - **期望结果**: 不生成人形身份；两条 detection 保留为未归类样本
 - **覆盖风险**: 远景、路人、偶发误检生成大量噪声身份
 
@@ -1378,6 +1546,19 @@
 - **期望结果**: 页面按真实摘要结构展示三层摘要区块；人形身份摘要显示标签、分类、出现次数与时间段；危险事件摘要显示事件类型、次数与代表时间段
 - **覆盖风险**: 摘要页只有人脸摘要，用户无法在同一页面查看当天的人形候选与危险事件明细摘要
 
+## TC-SUM-052C: 每日摘要四项指标按小时柱状图展示并可跳转 [x]
+
+- **关联**: FEAT-005, FEAT-009, FEAT-010, FEAT-011
+- **层级**: 后端集成 / 前端测试
+- **前置条件**: 某日期 summary 内容包含 `hourly_face_appearances`、`hourly_body_appearances`、`hourly_events`、`hourly_activity`
+- **步骤**:
+  1. 调用 `GET /api/summaries?date=...`
+  2. 打开 `/summary`
+  3. 检查“人脸出现 / 人形出现 / 危险事件 / 活动片段数”四项均渲染 0-23 点共 24 根柱子
+  4. 点击某小时柱子
+- **期望结果**: 四项指标都按小时柱状图展示；点击人脸/人形/活动柱跳转到 `/search` 并携带 `camera_id/date_from/date_to/hour`，点击危险事件柱跳转到 `/events` 并携带相同上下文
+- **覆盖风险**: 摘要页只有总数，无法定位具体小时；或只有一项图表可跳转，其余指标仍停留在静态数字
+
 ## TC-SUM-053: 每日摘要空状态区分未生成与已分析无命中 [ ]
 
 - **关联**: FEAT-005, FEAT-011
@@ -1389,6 +1570,10 @@
   1. 分别打开 `/summary`
   2. 选择对应日期
   3. 检查摘要说明文案
+- **期望结果**:
+  - 场景 A：明确提示“暂无摘要记录”或“可能尚未生成”
+  - 场景 B：明确提示“已分析但无命中”或等价真实状态
+- **覆盖风险**: 用户无法区分系统没跑、接口失败、还是当天真实没有识别结果
 
 ## TC-RUNTIME-054: worktree 启动自动避让 Web / sidecar 端口冲突 [ ]
 
@@ -1447,10 +1632,353 @@
   - 不会再次从主库覆盖
   - 返回值或日志明确本次未执行快照初始化
 - **覆盖风险**: worktree 调试数据被主库覆盖，导致本地复现环境不稳定
+
+## TC-PERF-058: sidecar detect 返回分段耗时与检测数量 [x]
+
+- **关联**: FEAT-001, FEAT-004, FEAT-007
+- **层级**: 推理 / API 测试
+- **前置条件**: GPU-only sidecar 已就绪
+- **步骤**:
+  1. POST 一帧 JPEG 到 `/detect`
+  2. 读取响应中的 `timings` 和 `counts`
+- **期望结果**: 返回 `decode_ms/person_ms/face_ms/pose_ms/total_ms` 与 `persons/faces/poses` 数量；GPU-only 状态不变
+- **覆盖风险**: 只能看到总耗时，无法定位 person/face/pose 哪段拖慢
+
+## TC-PERF-059: sidecar recognize 返回人脸与人形识别耗时 [x]
+
+- **关联**: FEAT-001, FEAT-013
+- **层级**: 推理 / API 测试
+- **前置条件**: GPU-only sidecar 已就绪
+- **步骤**:
+  1. POST 人脸 crop 到 `/recognize`
+  2. POST 人形 crop 到 `/recognize-body`
+- **期望结果**: 两个接口都返回 embedding 和 `timings.total_ms`，且分别包含 `face_recognize_ms` / `body_recognize_ms`
+- **覆盖风险**: embedding 小模型耗时被主检测耗时掩盖
+
+## TC-PERF-060: 分析任务持久化 performance_json 并通过任务 API 返回 [x]
+
+- **关联**: FEAT-009, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 已存在完成的分析任务
+- **步骤**:
+  1. 写入或更新任务的 `performance_json`
+  2. GET `/api/tasks`
+  3. 检查返回对象中的 `performance`
+- **期望结果**: API 返回结构化性能摘要；旧任务没有性能数据时兼容为空对象
+- **覆盖风险**: 性能只写日志，任务完成后无法回看
+
+## TC-PERF-061: 任务管理页展示性能明细 [x]
+
+- **关联**: FEAT-012
+- **层级**: 前端测试
+- **前置条件**: `/api/tasks` 返回包含 `performance` 的任务
+- **步骤**:
+  1. 打开 `/tasks`
+  2. 查看任务行下方性能明细
+- **期望结果**: 展示总耗时、处理速度、最慢阶段、帧数和检测数量；无性能数据时显示真实空状态
+- **覆盖风险**: 后端已有打点但用户无法在界面判断瓶颈
+
+## TC-TASK-063: 任务管理接口返回分页结果 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 已存在多条 `analysis_tasks`
+- **步骤**:
+  1. GET `/api/tasks?limit=10&offset=10`
+  2. 检查响应结构和任务条目
+- **期望结果**: 返回 `items/total/limit/offset`；`items` 只包含当前页任务，`total` 为筛选条件下的真实总数
+- **覆盖风险**: 任务量增大后前端一次性拉取全部任务导致页面卡顿或遗漏分页状态
+
+## TC-TASK-063A: 任务管理接口支持按日期过滤 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 已存在不同录像日期的多条 `analysis_tasks`
+- **步骤**:
+  1. GET `/api/tasks?date=2026-06-16`
+  2. 检查响应任务列表
+- **期望结果**: 只返回录像日期为 `2026-06-16` 的任务，`total` 也按日期过滤后的真实总数返回
+- **覆盖风险**: 前端日期筛选只是本地假筛选，或筛到了任务创建时间而不是录像日期
+
+## TC-TASK-064: 任务行重新检测会清理旧结果并重新入队 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 集成测试 / 前端测试
+- **前置条件**: 某录像已有完成任务、检测结果、appearance、事件和每日摘要
+- **步骤**:
+  1. POST `/api/tasks/{id}/rerun`
+  2. 查询该录像的检测、appearance、事件、摘要和新任务
+- **期望结果**: 原 detections、appearance、事件、摘要被清理；`video_files` 重置为 pending；创建新的 analyze 任务
+- **覆盖风险**: 重新检测只改前端状态、旧结果重复统计、旧摘要或旧事件污染重跑结果
+
+## TC-TASK-064A: 任务行重新聚合仅重建身份与 appearance [ ]
+
+- **关联**: FEAT-003, FEAT-004, FEAT-009, FEAT-012, FEAT-013
+- **层级**: 集成测试 / 前端测试
+- **前置条件**: 某录像已有 face/person detections、旧 identity_appearances 和旧 person/body 聚类结果
+- **步骤**:
+  1. 修改系统设置中的人脸或人形聚类参数
+  2. POST `/api/tasks/{id}/reaggregate`
+  3. 查询该录像 detections、identity_appearances、persons、body_identities、events
 - **期望结果**:
-  - 场景 A：明确提示“暂无摘要记录”或“可能尚未生成”
-  - 场景 B：明确提示“已分析但无命中”或等价真实状态
-- **覆盖风险**: 用户无法区分系统没跑、接口失败、还是当天真实没有识别结果
+  - detections 保留不变
+  - identity_appearances 被删除后按新参数重建
+  - persons / body_identities 按新聚类参数更新
+  - events 不会因为重新聚合被重建或重新推理
+- **覆盖风险**: 重新聚合误触发全量重分析，或聚类参数改完后无法作用于历史 detections
+
+## TC-TASK-064B: 任务页支持按摄像头集合 + 多日期批量重新检测 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 集成测试 / 前端测试
+- **前置条件**: `/tasks` 返回多条任务
+- **步骤**:
+  1. 在任务页勾选一个或多个任务行
+  2. 点击“批量重新检测”
+  3. 在弹窗中多选日期并提交
+  4. 检查对应 API 请求
+- **期望结果**: 前端向真实批量接口提交 `camera_ids + dates`；后端按所选摄像头在所选日期下命中的录像逐个重建分析任务
+- **覆盖风险**: 批量操作只改前端状态、仍按 `task_ids` 发送、误处理未勾选摄像头或错误日期
+
+## TC-TASK-064C: 任务页支持按摄像头集合 + 多日期批量重新聚合 [ ]
+
+- **关联**: FEAT-003, FEAT-004, FEAT-012, FEAT-013
+- **层级**: 集成测试 / 前端测试
+- **前置条件**: `/tasks` 返回多条任务，且这些录像已有 detections
+- **步骤**:
+  1. 在任务页勾选一个或多个任务行
+  2. 点击“批量重新聚合”
+  3. 在弹窗中多选日期并提交
+  4. 检查对应 API 请求与后端结果
+- **期望结果**: 前端向真实批量接口提交 `camera_ids + dates`；后端逐条重建这些摄像头在这些日期下的聚类与 appearance，不重新推理
+- **覆盖风险**: 批量重聚合遗漏部分选中项、仍按单任务语义发送、错误触发重新检测
+
+## TC-TASK-064D: 任务页显式全选/清空勾选 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 前端测试
+- **前置条件**: `/tasks` 返回至少两条任务
+- **步骤**:
+  1. 点击“全部勾选”
+  2. 检查当前页所有任务行都进入已选状态
+  3. 点击“清空勾选”
+- **期望结果**: 当前页勾选状态、批量计数和按钮可用性都同步更新
+- **覆盖风险**: 无显式全选入口、勾选状态残留、批量操作计数错误
+
+## TC-SEARCH-065A: 检索结果包含未识别人脸 appearance [ ]
+
+- **关联**: FEAT-003, FEAT-009
+- **层级**: 集成测试
+- **前置条件**: 某日期存在 `detection_type='face'` 且 `person_id IS NULL` 的检测记录
+- **步骤**:
+  1. 调用 `GET /api/search/faces?date_from=...&date_to=...`
+  2. 检查返回结果
+- **期望结果**: 返回中包含 `identity_label='未识别人脸'` 的连续出现片段，而不是空结果
+- **覆盖风险**: 未聚类人脸被检索接口完全吞掉
+
+## TC-SEARCH-065B: 检索结果包含未识别人形 appearance [ ]
+
+- **关联**: FEAT-004, FEAT-009
+- **层级**: 集成测试
+- **前置条件**: 某日期存在 `detection_type='person'` 且 `body_identity_id IS NULL` 的检测记录
+- **步骤**:
+  1. 调用 `GET /api/search/bodies?date_from=...&date_to=...`
+  2. 检查返回结果
+- **期望结果**: 返回中包含 `identity_label='未识别人形'` 的连续出现片段，而不是空结果
+- **覆盖风险**: 未聚类人形被检索接口完全吞掉
+
+## TC-SUMMARY-065C: 每日摘要展示未识别人脸/未识别人形 [ ]
+
+- **关联**: FEAT-011
+- **层级**: 集成测试 + 前端测试
+- **前置条件**: 当天存在未聚类的人脸或人形 detection
+- **步骤**:
+  1. 生成该日期摘要
+  2. 打开每日摘要页
+- **期望结果**: 人脸身份摘要 / 人形身份摘要中出现“未识别人脸”或“未识别人形”条目，并展示真实出现次数与时间段
+- **覆盖风险**: 摘要只显示已聚类身份，未识别命中被误判为 0
+
+## TC-OVERLAY-065: 人脸命中播放器返回逐帧框时间线 [ ]
+
+- **关联**: FEAT-003, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 某个 face appearance 已存在，且同时间段内存在多条 `detection_type='face'` 记录
+- **步骤**:
+  1. 调用 `GET /api/videos/{id}/overlay?mode=face&appearance_id=...`
+  2. 检查返回的 `frames[].boxes[].bbox/label/confidence`
+- **期望结果**: 返回按 `frame_offset_sec` 升序的人脸框时间线，只包含该 appearance 关联身份的人脸检测
+- **覆盖风险**: 播放器能跳到命中时间，但没有逐帧框或串到其他身份
+
+## TC-OVERLAY-066: 危险事件在 detection_ids 为空时回退到时间窗内人形框 [ ]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 某条 event 的 `detection_ids=[]`，但同录像同时间窗内存在 `detection_type='person'` 记录
+- **步骤**:
+  1. 调用 `GET /api/videos/{id}/overlay?mode=event&event_id=...`
+  2. 检查返回 frames 是否来自事件时间窗内的人形 detections
+- **期望结果**: 返回危险事件对应的人形框时间线，不因 `detection_ids` 为空而丢失框
+- **覆盖风险**: 事件播放器只有静态截图，无法在视频里看到危险对象
+
+## TC-OVERLAY-066B: 危险事件优先使用事件触发对象 bbox [ ]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 某条 event 保存了触发对象 `bbox`，同时间窗内另有其他 `person` detection
+- **步骤**:
+  1. 调用 `GET /api/videos/{id}/overlay?mode=event&event_id=...`
+  2. 检查 `frames[].boxes[].bbox` 是否等于事件自身 `bbox`
+- **期望结果**: 危险事件播放器框住触发危险规则的对象，不被同秒其他人形 detection 覆盖
+- **覆盖风险**: 跌倒/躺倒等事件框偏到其他人身上，用户无法判断事件来源
+
+## TC-OVERLAY-067: 播放器按当前时间渲染并阶梯更新检测框 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 前端测试
+- **前置条件**: `VideoPlayer` 已拿到多帧 overlay timeline
+- **步骤**:
+  1. 打开播放器并触发 metadata 加载
+  2. 将 `currentTime` 依次推进到两个检测帧之间
+  3. 观察 overlay 框和标签
+- **期望结果**: 播放器按最近检测帧和下一检测帧更新框；当存在下一帧时，框位置随当前播放时间线性插值
+- **覆盖风险**: 框不跟时间走、频繁闪烁或出现错误插值
+
+## TC-OVERLAY-068: 播放器在人脸/人形检测帧之间插值移动框 [ ]
+
+- **关联**: FEAT-003, FEAT-004, FEAT-012
+- **层级**: 前端测试
+- **前置条件**: `VideoPlayer` 已拿到同一对象在相邻时间点的两帧 bbox
+- **步骤**:
+  1. 打开播放器并加载 overlay timeline
+  2. 将播放时间推进到两帧中间
+  3. 读取渲染出的检测框位置
+- **期望结果**: 检测框位置按当前播放时间在线性插值位置显示，而不是固定停留在上一帧
+- **覆盖风险**: 人脸、人形、危险事件框不随对象移动，用户误以为识别对象错位
+
+## TC-OVERLAY-069: 人脸/人形 overlay 支持同视频身份轨迹 [ ]
+
+- **关联**: FEAT-003, FEAT-004, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 同一身份在同一视频中有多个 appearance
+- **步骤**:
+  1. 调用 `GET /api/videos/{id}/overlay?mode=face&appearance_id=...&scope=video`
+  2. 调用 `GET /api/videos/{id}/overlay?mode=body&appearance_id=...&scope=video`
+- **期望结果**: 返回同一身份在该视频内的完整检测帧轨迹，而不是只返回当前 appearance 片段
+- **覆盖风险**: 点击单个检索结果后，播放器只能显示一帧框，无法随播放显示同一对象后续移动
+  3. 在任务管理页点击行内“重新检测”按钮
+- **期望结果**: 旧检测、appearance、关联事件和同日摘要被清理；录像状态回到 `pending`；新建 `pending analyze` 任务；前端刷新分页列表并显示真实状态
+- **覆盖风险**: 重新检测只改前端状态、旧结果重复统计、旧摘要或旧事件污染重跑结果
+
+## TC-PERF-062: ffmpeg pipe 使用缓冲读取降低读帧开销 [x]
+
+- **关联**: FEAT-001, FEAT-004, FEAT-007
+- **层级**: 单元测试 / 性能回归测试
+- **前置条件**: 存在连续 JPEG 帧模拟 ffmpeg stdout
+- **步骤**:
+  1. 将多帧 JPEG 拼接为模拟 pipe 数据
+  2. 使用 Analyzer 的帧 reader 包装底层 reader
+  3. 连续调用 `nextJPEG` 读取全部帧
+  4. 统计底层 reader 的实际 `Read` 次数
+- **期望结果**: 所有 JPEG 帧可正确解析；底层读取次数显著小于 JPEG 字节数，证明没有退化成每字节一次底层 pipe 读取
+- **覆盖风险**: `ffmpeg_read_ms` 被 Go 端无缓冲按字节读取放大，误判为硬件解码或 GPU 推理瓶颈
+
+## TC-PERF-063: sidecar batch detect 返回逐帧结果与耗时 [x]
+
+- **关联**: FEAT-001, FEAT-004, FEAT-007
+- **层级**: 推理 / API 测试
+- **前置条件**: GPU-only sidecar 已就绪，准备两帧 JPEG
+- **步骤**:
+  1. 使用 `multipart/form-data` POST 到 `/batch-detect`
+  2. 检查响应中的 `frames`
+  3. 对比每个 `frame_id` 的 persons/faces/poses/counts/timings
+- **期望结果**: 每帧都有独立结果、错误隔离和分段耗时；不使用 hex JSON 导致 payload 膨胀
+- **覆盖风险**: batch 接口减少了 HTTP 次数但丢失帧顺序、错误或性能可观测性
+
+## TC-PERF-064: sidecar batch recognize 返回人脸与人形 embedding [x]
+
+- **关联**: FEAT-001, FEAT-013
+- **层级**: 推理 / API 测试
+- **前置条件**: GPU-only sidecar 已就绪，准备多个人脸 crop 与人形 crop
+- **步骤**:
+  1. POST 多个人脸 crop 到 `/batch-recognize`
+  2. POST 多个人形 crop 到 `/batch-recognize-body`
+  3. 检查返回的 `crop_id`、embedding 和 timings
+- **期望结果**: 每个有效 crop 返回 embedding；空 crop 或坏图只影响对应 crop；GPU-only 状态不变
+- **覆盖风险**: embedding 批量化后无法按 crop 回填 detection，或某个坏 crop 影响整个批次
+
+## TC-PERF-071: ArcFace 不重复尝试 CoreML 不支持的模型级 batch [x]
+
+- **关联**: FEAT-001, FEAT-003, FEAT-012
+- **层级**: 推理单元测试 / 性能回归测试
+- **前置条件**: ArcFace ONNX 在 CoreML 下输入支持动态 batch，但输出 shape 固定为 `[1,512]`
+- **步骤**:
+  1. 加载 FaceRecognizer
+  2. 调用 `recognize_batch` 传入多个 face crop
+  3. 检查执行路径
+- **期望结果**: sidecar 识别模型不支持真 batch 后，直接逐 crop 调用单张推理；不得每批先触发一次必失败的 CoreML batch run；返回 embedding 数量和顺序不变
+- **覆盖风险**: 每个 batch 都浪费约数百毫秒在已知失败的 CoreML batch 调度上，导致 `face_recognize_ms` 被无效开销放大
+
+## TC-PERF-072: ROI 人脸补检通过 detect_batch 保持串行语义一致 [x]
+
+- **关联**: FEAT-001, FEAT-004, FEAT-012
+- **层级**: 推理单元测试 / 性能回归测试
+- **前置条件**: 构造包含多个人形框的帧；SCRFD CoreML 模型可能不支持模型级 batch
+- **步骤**:
+  1. 对同一帧生成多个 `head_focus` / `upper_body` ROI
+  2. 调用 ROI 人脸补检
+  3. 检查 fake detector 的 `detect_batch` 调用和最终合并结果
+- **期望结果**: ROI crop 通过一次批量接口传入；每个 ROI 保留自身阈值；坐标映射、去重和返回顺序与逐 ROI 串行检测一致；模型不支持真 batch 时不重复尝试失败的 batch run
+- **覆盖风险**: ROI 批处理为了性能改变远景人脸召回、阈值或坐标映射
+
+## TC-PERF-073: sidecar detect 内部并行不改变检测结果 [x]
+
+- **关联**: FEAT-001, FEAT-004, FEAT-007
+- **层级**: 推理单元测试 / 性能回归测试
+- **前置条件**: 使用 fake detector / face detector / pose estimator，分别返回固定 persons/faces/poses
+- **步骤**:
+  1. 调用 sidecar `_detect_frame`
+  2. 检查人形检测与全帧人脸检测可重叠执行
+  3. 检查 ROI 人脸补检与姿态估计在拿到 person 后可重叠执行
+  4. 对比返回 persons/faces/poses/counts/timings
+- **期望结果**: 返回结果与串行语义一致；`total_ms` 按墙钟时间统计；任一阶段失败时只影响对应结果并记录 warning，不导致整帧崩溃
+- **覆盖风险**: 并行化导致 CoreML session 竞争、漏检、重复检测或危险动作输入缺失
+
+## TC-PERF-065: Analyzer 使用 batch detect 降低 HTTP 调用次数且 detection 计数不变 [x]
+
+- **关联**: FEAT-001, FEAT-004, FEAT-007
+- **层级**: 单元 / 集成测试
+- **前置条件**: 使用 mock sidecar batch client 和多帧测试视频输入
+- **步骤**:
+  1. 运行 Analyzer 小批量分析
+  2. 统计 batch detect 调用次数
+  3. 检查 person/face/pose detections 与逐帧模式一致
+- **期望结果**: 调用次数从 N 帧降为 `ceil(N/batch_size)`；`FrameOffsetSec`、timestamp 和 detection 计数不变
+- **覆盖风险**: batch detect 优化改变时间线或检测结果
+
+## TC-PERF-066: 无 person 帧跳过 pose 且有 person 帧仍执行 pose [x]
+
+- **关联**: FEAT-004, FEAT-007
+- **层级**: 推理 / 规则回归测试
+- **前置条件**: sidecar 配置 `POSE_SKIP_WHEN_NO_PERSON=true`
+- **步骤**:
+  1. 模拟 person detector 返回空列表
+  2. 调用 `/detect`
+  3. 模拟 person detector 返回至少 1 人
+  4. 再次调用 `/detect`
+- **期望结果**: 无 person 时不调用 pose，返回 `pose_skipped=true`；有 person 时仍调用 pose；当前 RuleEngine 在有无 pose 输入下事件结果一致
+- **覆盖风险**: 为提速误伤危险动作召回，或跳过 pose 后统计/任务状态异常
+
+## TC-PERF-067: ffmpeg stdout 独立读取队列避免推理背压污染读帧耗时 [x]
+
+- **关联**: FEAT-011
+- **层级**: 单元 / 性能回归测试
+- **前置条件**: 构造多帧 JPEG pipe 数据；Analyzer 下游消费可被模拟为慢消费者
+- **步骤**:
+  1. 使用 `streamJPEGFrames` 从 pipe 读取 JPEG 帧
+  2. 在消费者读取前等待读取 goroutine 预读到有界队列
+  3. 再逐帧消费队列并确认 EOF
+- **期望结果**: 读取 goroutine 能在消费者处理前提前 drain 多帧数据；返回帧数量正确；EOF 正确传播；读取耗时仅来自 `nextJPEG`，不包含消费者推理等待
+- **覆盖风险**: 本地磁盘视频分析时 `ffmpeg_read_ms` 被 GPU/HTTP 推理背压放大，误判为 ffmpeg/磁盘瓶颈
 
 ## TC-SUM-054: 每日摘要统计卡片可一键跳到录像检索 [ ]
 

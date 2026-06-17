@@ -61,6 +61,12 @@ describe("SummaryPage", () => {
               appearances: 31,
               timeRanges: ["19:33:41~19:34:54"],
             },
+            {
+              label: "未识别人脸",
+              category: "unknown",
+              appearances: 2,
+              timeRanges: ["19:40:01~19:40:16"],
+            },
           ],
           bodies: [
             {
@@ -68,6 +74,12 @@ describe("SummaryPage", () => {
               category: "unknown",
               appearances: 12,
               timeRanges: ["19:33:41~19:35:01"],
+            },
+            {
+              label: "未识别人形",
+              category: "unknown",
+              appearances: 3,
+              timeRanges: ["19:36:22~19:38:10"],
             },
           ],
           dangerEvents: [
@@ -83,6 +95,10 @@ describe("SummaryPage", () => {
           eventTypeCounts: { fall: 1 },
           activityCount: 344,
           activityPercent: 0.39,
+          hourlyFaceAppearances: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 2 : 0),
+          hourlyBodyAppearances: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 5 : 0),
+          hourlyEvents: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 1 : 0),
+          hourlyActivity: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 344 : 0),
         },
       },
     ]);
@@ -103,10 +119,16 @@ describe("SummaryPage", () => {
     expect(screen.getByText("活动片段数")).toBeTruthy();
     expect(screen.getAllByText("跌倒/躺倒").length).toBeGreaterThan(0);
     expect(screen.getByText("正正")).toBeTruthy();
+    expect(screen.getByText("未识别人脸")).toBeTruthy();
     expect(screen.getByText("人形身份摘要")).toBeTruthy();
     expect(screen.getByText("body-11")).toBeTruthy();
+    expect(screen.getByText("未识别人形")).toBeTruthy();
     expect(screen.getByText("危险事件摘要")).toBeTruthy();
     expect(screen.getByText("19:34:57~19:35:02")).toBeTruthy();
+    expect(screen.getAllByTestId("summary-hour-bar-face")).toHaveLength(24);
+    expect(screen.getAllByTestId("summary-hour-bar-body")).toHaveLength(24);
+    expect(screen.getAllByTestId("summary-hour-bar-events")).toHaveLength(24);
+    expect(screen.getAllByTestId("summary-hour-bar-activity")).toHaveLength(24);
   });
 
   it("renders event distribution as bars with counts and ratios", async () => {
@@ -194,6 +216,10 @@ describe("SummaryPage", () => {
           eventTypeCounts: { fall: 1 },
           activityCount: 344,
           activityPercent: 0.39,
+          hourlyFaceAppearances: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 2 : 0),
+          hourlyBodyAppearances: Array(24).fill(0),
+          hourlyEvents: Array(24).fill(0),
+          hourlyActivity: Array(24).fill(0),
         },
       },
     ]);
@@ -211,12 +237,12 @@ describe("SummaryPage", () => {
       expect(screen.getByText("正常-客厅摄像头2")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByTestId("summary-stat-face"));
+    fireEvent.click(screen.getAllByTestId("summary-hour-bar-face")[19]);
 
     await waitFor(() => {
       expect(
         screen.getByText(
-          "/search?mode=face&camera_id=33&date_from=2026-06-14&date_to=2026-06-14",
+          "/search?mode=face&camera_id=33&date_from=2026-06-14&date_to=2026-06-14&hour=19",
         ),
       ).toBeTruthy();
     });
@@ -245,6 +271,10 @@ describe("SummaryPage", () => {
           eventTypeCounts: { fall: 1 },
           activityCount: 344,
           activityPercent: 0.39,
+          hourlyFaceAppearances: Array(24).fill(0),
+          hourlyBodyAppearances: Array(24).fill(0),
+          hourlyEvents: Array.from({ length: 24 }, (_, hour) => hour === 19 ? 1 : 0),
+          hourlyActivity: Array(24).fill(0),
         },
       },
     ]);
@@ -262,12 +292,12 @@ describe("SummaryPage", () => {
       expect(screen.getByText("正常-客厅摄像头2")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByTestId("summary-stat-events"));
+    fireEvent.click(screen.getAllByTestId("summary-hour-bar-events")[19]);
 
     await waitFor(() => {
       expect(
         screen.getByText(
-          "/events?camera_id=33&date_from=2026-06-14&date_to=2026-06-14",
+          "/events?camera_id=33&date_from=2026-06-14&date_to=2026-06-14&hour=19",
         ),
       ).toBeTruthy();
     });

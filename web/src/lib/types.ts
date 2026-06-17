@@ -61,10 +61,14 @@ export interface DetectionResult {
   personId?: number;
   personLabel?: string;
   identityLabel?: string;
-  identityType?: "face" | "body";
+  identityType?: "face" | "body" | "event";
   linkedFacePersonId?: number | null;
   linkedFaceLabel?: string;
   status?: string;
+  eventType?: EventType;
+  severity?: "low" | "medium" | "high";
+  reviewed?: boolean;
+  personLabels?: string[];
 }
 
 export interface VideoFile {
@@ -93,6 +97,29 @@ export interface EventItem {
   frameOffsetSec?: number;
   startOffsetSec?: number;
   endOffsetSec?: number;
+}
+
+export interface VideoOverlayBox {
+  detectionId: number;
+  type: "face" | "body" | "event-person" | string;
+  label: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+}
+
+export interface VideoOverlayFrame {
+  frameOffsetSec: number;
+  timestamp: string;
+  boxes: VideoOverlayBox[];
+}
+
+export interface VideoOverlayTimeline {
+  videoFileId: number;
+  mode: "face" | "body" | "event" | string;
+  sourceId: number;
+  coordinateWidth?: number;
+  coordinateHeight?: number;
+  frames: VideoOverlayFrame[];
 }
 
 export type EventType =
@@ -129,6 +156,10 @@ export interface SummaryContent {
   eventTypeCounts: Record<string, number>;
   activityCount: number;
   activityPercent: number;
+  hourlyFaceAppearances: number[];
+  hourlyBodyAppearances: number[];
+  hourlyEvents: number[];
+  hourlyActivity: number[];
 }
 
 export interface DailySummary {

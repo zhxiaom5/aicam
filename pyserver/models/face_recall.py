@@ -120,16 +120,45 @@ def merge_face_detections(
     return kept
 
 
-def detect_faces_with_person_rois(frame, persons: list[dict], face_detector) -> list[dict]:
+def detect_roi_faces(frame, persons: list[dict], face_detector) -> list[dict]:
     frame_height, frame_width = frame.shape[:2]
-    full_frame_faces = face_detector.detect(frame)
-    roi_faces: list[dict] = []
-    for region in build_face_search_regions(persons, frame_width, frame_height):
+    regions = build_face_search_regions(persons, frame_width, frame_height)
+    crops = []
+    crop_regions = []
+    thresholds = []
+    for region in regions:
         x1, y1, x2, y2 = [int(round(v)) for v in region["bbox"]]
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
             continue
-        roi_threshold = 0.18 if region.get("type") == "head_focus" else 0.22
-        for face in face_detector.detect(crop, conf_threshold=roi_threshold):
+        crops.append(crop)
+        crop_regions.append(region)
+        thresholds.append(0.18 if region.get("type") == "head_focus" else 0.22)
+    if not crops:
+        return []
+
+    if hasattr(face_detector, "detect_batch"):
+        batch_results = face_detector.detect_batch(crops, conf_thresholds=thresholds)
+    else:
+        batch_results = [
+            face_detector.detect(crop, conf_threshold=threshold)
+            for crop, threshold in zip(crops, thresholds)
+        ]
+
+    roi_faces: list[dict] = []
+    for region, faces in zip(crop_regions, batch_results):
+        for face in faces:
             roi_faces.append(project_face_detection(face, region))
+    return roi_faces
+
+
+def detect_faces_with_person_rois(
+    frame,
+    persons: list[dict],
+    face_detector,
+    full_frame_faces: list[dict] | None = None,
+) -> list[dict]:
+    if full_frame_faces is None:
+        full_frame_faces = face_detector.detect(frame)
+    roi_faces = detect_roi_faces(frame, persons, face_detector)
     return merge_face_detections(full_frame_faces, roi_faces)

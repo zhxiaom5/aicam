@@ -30,6 +30,13 @@ func TestOpenInMemory(t *testing.T) {
 	if hasBodies != 1 {
 		t.Fatalf("expected body_identities table to exist")
 	}
+	hasPerformance, err := db.hasColumn("analysis_tasks", "performance_json")
+	if err != nil {
+		t.Fatalf("check performance_json column: %v", err)
+	}
+	if !hasPerformance {
+		t.Fatalf("expected analysis_tasks.performance_json column to exist")
+	}
 }
 
 func TestCloneSnapshotCopiesDatabaseContent(t *testing.T) {
@@ -568,6 +575,77 @@ func TestAnalysisTasks(t *testing.T) {
 	tasks2, _ := db.GetAnalysisTasksByStatus("pending")
 	if len(tasks2) != 0 {
 		t.Errorf("expected 0 pending tasks after marking done")
+	}
+}
+
+func TestAnalysisTaskPerformanceReturned(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	cam, _ := db.FindOrCreateCamera(1, "perf-cam", "/tmp/root/perf-cam")
+	vf := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/perf.mp4", FileName: "perf.mp4", Status: "done"}
+	if err := db.InsertVideoFile(vf); err != nil {
+		t.Fatalf("InsertVideoFile: %v", err)
+	}
+	if err := db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
+		t.Fatalf("InsertAnalysisTask: %v", err)
+	}
+	var taskID int
+	if err := db.conn.QueryRow("SELECT id FROM analysis_tasks WHERE video_file_id = ?", vf.ID).Scan(&taskID); err != nil {
+		t.Fatalf("query task id: %v", err)
+	}
+	if err := db.UpdateAnalysisTaskPerformance(taskID, `{"frames":12,"slowest_stage":"sidecar_detect_ms"}`); err != nil {
+		t.Fatalf("UpdateAnalysisTaskPerformance: %v", err)
+	}
+
+	tasks, err := db.GetAnalysisTasks(0, "", 10)
+	if err != nil {
+		t.Fatalf("GetAnalysisTasks: %v", err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 task, got %d", len(tasks))
+	}
+	perf, ok := tasks[0].Performance.(map[string]any)
+	if !ok {
+		t.Fatalf("expected performance map, got %#v", tasks[0].Performance)
+	}
+	if perf["slowest_stage"] != "sidecar_detect_ms" {
+		t.Fatalf("unexpected performance payload: %#v", perf)
+	}
+}
+
+func TestAnalysisTasksPageReturnsTotalAndOffset(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	cam, _ := db.FindOrCreateCamera(1, "page-cam", "/tmp/root/page-cam")
+	for i := 0; i < 3; i++ {
+		vf := &VideoFile{
+			CameraID: cam.ID,
+			FilePath: fmt.Sprintf("/tmp/page-%d.mp4", i),
+			FileName: fmt.Sprintf("page-%d.mp4", i),
+			Status:   "pending",
+		}
+		if err := db.InsertVideoFile(vf); err != nil {
+			t.Fatalf("InsertVideoFile: %v", err)
+		}
+		if err := db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
+			t.Fatalf("InsertAnalysisTask: %v", err)
+		}
+	}
+
+	page, err := db.GetAnalysisTasksPage(cam.ID, "pending", "", 2, 1)
+	if err != nil {
+		t.Fatalf("GetAnalysisTasksPage: %v", err)
+	}
+	if page.Total != 3 || page.Limit != 2 || page.Offset != 1 {
+		t.Fatalf("unexpected page metadata: %#v", page)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(page.Items))
+	}
+	if page.Items[0].FileName != "page-1.mp4" || page.Items[1].FileName != "page-0.mp4" {
+		t.Fatalf("unexpected page order: %#v", page.Items)
 	}
 }
 

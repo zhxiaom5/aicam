@@ -1,13 +1,54 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import VideoPlayer from './VideoPlayer'
+
+const apiMocks = vi.hoisted(() => ({
+  getVideoOverlay: vi.fn().mockResolvedValue({
+    videoFileId: 18,
+    mode: 'face',
+    sourceId: 7,
+    frames: [
+      {
+        frameOffsetSec: 180,
+        timestamp: '2026-04-15T17:07:42Z',
+        boxes: [
+          {
+            detectionId: 91,
+            type: 'face',
+            label: '阿姨',
+            confidence: 0.91,
+            bbox: [100, 120, 200, 260],
+          },
+        ],
+      },
+      {
+        frameOffsetSec: 182,
+        timestamp: '2026-04-15T17:07:44Z',
+        boxes: [
+          {
+            detectionId: 92,
+            type: 'face',
+            label: '阿姨',
+            confidence: 0.95,
+            bbox: [180, 200, 320, 360],
+          },
+        ],
+      },
+    ],
+  }),
+}))
+
+vi.mock('../lib/api', () => ({
+  getVideoOverlay: apiMocks.getVideoOverlay,
+}))
 
 describe('VideoPlayer', () => {
   afterEach(() => {
     cleanup()
+    vi.clearAllMocks()
   })
 
   it('renders a real video element wired to the stream endpoint', () => {
@@ -20,6 +61,8 @@ describe('VideoPlayer', () => {
         frameOffsetSec={187}
         startOffsetSec={180}
         endOffsetSec={205}
+        overlayMode="face"
+        overlaySourceId={7}
       />,
     )
 
@@ -37,6 +80,8 @@ describe('VideoPlayer', () => {
         frameOffsetSec={187}
         startOffsetSec={180}
         endOffsetSec={205}
+        overlayMode="face"
+        overlaySourceId={7}
       />,
     )
 
@@ -52,5 +97,216 @@ describe('VideoPlayer', () => {
     const highlight = screen.getByTestId('appearance-highlight')
     expect(highlight.getAttribute('style')).toContain('left: 30%')
     expect(highlight.getAttribute('style')).toContain('width: 4.166666666666666%')
+  })
+
+  it('renders overlay labels and updates to the nearest frame on time changes', async () => {
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="sample.mp4"
+        cameraName="山东老家天井2"
+        timestamp="2026-04-15T17:04:42Z"
+        frameOffsetSec={187}
+        startOffsetSec={180}
+        endOffsetSec={205}
+        overlayMode="face"
+        overlaySourceId={7}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 600 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 360 })
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: 360 })
+
+    fireEvent.loadedMetadata(video)
+
+    expect(await screen.findByText('阿姨 91%')).toBeTruthy()
+    expect(apiMocks.getVideoOverlay).toHaveBeenCalledWith(18, expect.objectContaining({ scope: 'video' }))
+
+    video.currentTime = 183
+    fireEvent.timeUpdate(video)
+
+    expect(await screen.findByText('阿姨 95%')).toBeTruthy()
+  })
+
+  it('keeps tiny face boxes visible instead of rendering only a label strip', async () => {
+    apiMocks.getVideoOverlay.mockResolvedValueOnce({
+      videoFileId: 18,
+      mode: 'face',
+      sourceId: 7,
+      coordinateWidth: 1280,
+      coordinateHeight: 720,
+      frames: [
+        {
+          frameOffsetSec: 180,
+          timestamp: '2026-04-15T17:07:42Z',
+          boxes: [
+            {
+              detectionId: 93,
+              type: 'face',
+              label: 'face-1781557363795586000',
+              confidence: 0.86,
+              bbox: [300, 430, 340, 490],
+            },
+          ],
+        },
+      ],
+    })
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="sample.mp4"
+        cameraName="正常-客厅摄像头2"
+        timestamp="2026-06-14T19:34:34Z"
+        frameOffsetSec={180}
+        startOffsetSec={180}
+        endOffsetSec={198}
+        overlayMode="face"
+        overlaySourceId={7}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 360 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1280 })
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 })
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: 360 })
+
+    fireEvent.loadedMetadata(video)
+
+    const box = await screen.findByTestId('overlay-box-93')
+    const rects = box.querySelectorAll('rect')
+    expect(Number(rects[0].getAttribute('width'))).toBeGreaterThanOrEqual(28)
+    expect(Number(rects[0].getAttribute('height'))).toBeGreaterThanOrEqual(28)
+    expect(Number(rects[1].getAttribute('width'))).toBeLessThanOrEqual(150)
+  })
+
+  it('maps overlay boxes using the analysis coordinate space instead of the source video resolution', async () => {
+    apiMocks.getVideoOverlay.mockResolvedValueOnce({
+      videoFileId: 18,
+      mode: 'event',
+      sourceId: 1028,
+      coordinateWidth: 1280,
+      coordinateHeight: 720,
+      frames: [
+        {
+          frameOffsetSec: 94,
+          timestamp: '2026-06-16T04:56:46Z',
+          boxes: [
+            {
+              detectionId: 1028,
+              type: 'event-person',
+              label: '跌倒/躺倒',
+              confidence: 0.65,
+              bbox: [817.75, 453.25, 885.25, 693.75],
+            },
+          ],
+        },
+      ],
+    })
+
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="event.mp4"
+        cameraName="正常-客厅摄像头2"
+        timestamp="2026-06-16T04:56:46Z"
+        frameOffsetSec={94}
+        startOffsetSec={94}
+        endOffsetSec={94}
+        overlayMode="event"
+        overlaySourceId={1028}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 127 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 2560 })
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 1440 })
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: 360 })
+
+    fireEvent.loadedMetadata(video)
+
+    const box = await screen.findByTestId('overlay-box-1028')
+    const rect = box.querySelector('rect')
+    expect(Number(rect?.getAttribute('x'))).toBeCloseTo(408.875, 3)
+    expect(Number(rect?.getAttribute('y'))).toBeCloseTo(226.625, 3)
+  })
+
+  it('interpolates overlay boxes between adjacent detection frames', async () => {
+    apiMocks.getVideoOverlay.mockResolvedValueOnce({
+      videoFileId: 18,
+      mode: 'face',
+      sourceId: 7,
+      coordinateWidth: 1280,
+      coordinateHeight: 720,
+      frames: [
+        {
+          frameOffsetSec: 10,
+          timestamp: '2026-06-14T19:33:44Z',
+          boxes: [
+            {
+              detectionId: 91,
+              type: 'face',
+              label: '阿姨',
+              confidence: 0.8,
+              bbox: [100, 100, 200, 200],
+            },
+          ],
+        },
+        {
+          frameOffsetSec: 20,
+          timestamp: '2026-06-14T19:33:54Z',
+          boxes: [
+            {
+              detectionId: 92,
+              type: 'face',
+              label: '阿姨',
+              confidence: 0.9,
+              bbox: [300, 300, 400, 400],
+            },
+          ],
+        },
+      ],
+    })
+
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="sample.mp4"
+        cameraName="正常-客厅摄像头2"
+        timestamp="2026-06-14T19:33:44Z"
+        frameOffsetSec={10}
+        startOffsetSec={10}
+        endOffsetSec={20}
+        overlayMode="face"
+        overlaySourceId={7}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 60 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1280 })
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 })
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: 640 })
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: 360 })
+
+    fireEvent.loadedMetadata(video)
+    video.currentTime = 15
+    fireEvent.timeUpdate(video)
+
+    const box = await screen.findByTestId('overlay-box-91')
+    const rect = box.querySelector('rect')
+    expect(Number(rect?.getAttribute('x'))).toBeCloseTo(100, 3)
+    expect(Number(rect?.getAttribute('y'))).toBeCloseTo(100, 3)
   })
 })
