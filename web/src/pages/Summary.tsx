@@ -3,6 +3,7 @@ import { AlertTriangle, CalendarDays, FileText, RefreshCw, Users, UserRound, Act
 import { useNavigate } from "react-router-dom";
 import { getCameras, getSettings, getSummaries } from "../lib/api";
 import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
+import DateInput from "../components/DateInput";
 
 type SummaryRecord = {
   id: number;
@@ -119,11 +120,115 @@ function normalizeHourly(raw: number[] | undefined, total: number) {
   return values;
 }
 
+function sumHourly(left: number[] | undefined, right: number[] | undefined) {
+  return Array.from({ length: 24 }, (_, hour) => Number(left?.[hour] || 0) + Number(right?.[hour] || 0));
+}
+
+function mergeIdentityItems(
+  items: Array<{ label: string; category: string; appearances: number; timeRanges: string[] }>,
+) {
+  const merged = new Map<string, { label: string; category: string; appearances: number; timeRanges: string[] }>();
+  for (const item of items) {
+    const key = `${item.category || "unknown"}:${item.label}`;
+    const current = merged.get(key) || {
+      label: item.label,
+      category: item.category || "unknown",
+      appearances: 0,
+      timeRanges: [],
+    };
+    current.appearances += Number(item.appearances || 0);
+    current.timeRanges.push(...(Array.isArray(item.timeRanges) ? item.timeRanges : []));
+    merged.set(key, current);
+  }
+  return Array.from(merged.values()).sort((left, right) => right.appearances - left.appearances);
+}
+
+function mergeDangerItems(
+  items: Array<{ eventType: string; count: number; timeRanges: string[] }>,
+) {
+  const merged = new Map<string, { eventType: string; count: number; timeRanges: string[] }>();
+  for (const item of items) {
+    const current = merged.get(item.eventType) || {
+      eventType: item.eventType,
+      count: 0,
+      timeRanges: [],
+    };
+    current.count += Number(item.count || 0);
+    current.timeRanges.push(...(Array.isArray(item.timeRanges) ? item.timeRanges : []));
+    merged.set(item.eventType, current);
+  }
+  return Array.from(merged.values()).sort((left, right) => right.count - left.count);
+}
+
+function aggregateSummaries(summaries: SummaryRecord[], date: string, cameraId: number | null): SummaryRecord | null {
+  if (summaries.length === 0) {
+    return null;
+  }
+  const status = summaries.some((summary) => summary.content.status === "ready") ? "ready" : "empty";
+  const eventTypeCounts: Record<string, number> = {};
+  let faceAppearanceCount = 0;
+  let bodyAppearanceCount = 0;
+  let eventCount = 0;
+  let activityCount = 0;
+  let activityPercent = 0;
+  let hourlyFaceAppearances = Array(24).fill(0);
+  let hourlyBodyAppearances = Array(24).fill(0);
+  let hourlyEvents = Array(24).fill(0);
+  let hourlyActivity = Array(24).fill(0);
+  const people: SummaryRecord["content"]["persons"] = [];
+  const bodies: SummaryRecord["content"]["bodies"] = [];
+  const dangerEvents: SummaryRecord["content"]["dangerEvents"] = [];
+
+  for (const summary of summaries) {
+    const content = summary.content;
+    faceAppearanceCount += Number(content.faceAppearanceCount || 0);
+    bodyAppearanceCount += Number(content.bodyAppearanceCount || 0);
+    eventCount += Number(content.eventCount || 0);
+    activityCount += Number(content.activityCount || 0);
+    activityPercent += Number(content.activityPercent || 0);
+    hourlyFaceAppearances = sumHourly(hourlyFaceAppearances, content.hourlyFaceAppearances);
+    hourlyBodyAppearances = sumHourly(hourlyBodyAppearances, content.hourlyBodyAppearances);
+    hourlyEvents = sumHourly(hourlyEvents, content.hourlyEvents);
+    hourlyActivity = sumHourly(hourlyActivity, content.hourlyActivity);
+    people.push(...(Array.isArray(content.persons) ? content.persons : []));
+    bodies.push(...(Array.isArray(content.bodies) ? content.bodies : []));
+    dangerEvents.push(...(Array.isArray(content.dangerEvents) ? content.dangerEvents : []));
+    for (const [eventType, count] of Object.entries(content.eventTypeCounts || {})) {
+      eventTypeCounts[eventType] = (eventTypeCounts[eventType] || 0) + Number(count || 0);
+    }
+  }
+
+  return {
+    id: -1,
+    date,
+    cameraId,
+    generatedAt: summaries[0]?.generatedAt || "",
+    content: {
+      status,
+      statusMessage: cameraId == null ? "已汇总全部摄像头摘要" : "已生成真实摘要",
+      persons: mergeIdentityItems(people),
+      bodies: mergeIdentityItems(bodies),
+      dangerEvents: mergeDangerItems(dangerEvents),
+      faceAppearanceCount,
+      bodyAppearanceCount,
+      eventCount,
+      eventTypeCounts,
+      activityCount,
+      activityPercent: summaries.length > 0 ? activityPercent / summaries.length : 0,
+      hourlyFaceAppearances,
+      hourlyBodyAppearances,
+      hourlyEvents,
+      hourlyActivity,
+    },
+  };
+}
+
 export default function SummaryPage() {
   const navigate = useNavigate();
   const [selectedDate, setSelectedDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
+  const [selectedCameraId, setSelectedCameraId] = useState("all");
   const [summaries, setSummaries] = useState<SummaryRecord[]>([]);
   const [cameras, setCameras] = useState<any[]>([]);
   const [categories, setCategories] = useState<IdentityCategory[]>([]);
@@ -158,6 +263,14 @@ export default function SummaryPage() {
       ),
     [cameras],
   );
+
+  const visibleSummary = useMemo(() => {
+    const selected = selectedCameraId === "all" ? null : Number(selectedCameraId);
+    const filtered = selected == null
+      ? summaries
+      : summaries.filter((summary) => Number(summary.cameraId) === selected);
+    return aggregateSummaries(filtered, selectedDate, selected);
+  }, [selectedCameraId, selectedDate, summaries]);
 
   function openSearchFromSummary(
     mode: "face" | "body",
@@ -236,20 +349,34 @@ export default function SummaryPage() {
             alignItems: "center",
             gap: 8,
             marginBottom: 16,
+            flexWrap: "wrap",
           }}
         >
           <CalendarDays size={16} color="var(--accent-blue)" />
-          <input
-            type="date"
+          <DateInput
+            aria-label="摘要日期"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
             style={inputStyle}
           />
+          <select
+            aria-label="摘要摄像头"
+            value={selectedCameraId}
+            onChange={(event) => setSelectedCameraId(event.target.value)}
+            style={{ ...inputStyle, minWidth: 180 }}
+          >
+            <option value="all">全部摄像头</option>
+            {cameras.map((camera: any) => (
+              <option key={camera.id} value={String(camera.id)}>
+                {camera.name}
+              </option>
+            ))}
+          </select>
         </div>
 
-        {summaries.length > 0 ? (
+        {visibleSummary ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {summaries.map((summary) => {
+            {[visibleSummary].map((summary) => {
               const people = Array.isArray(summary.content.persons)
                 ? summary.content.persons
                 : [];
@@ -311,7 +438,7 @@ export default function SummaryPage() {
                 summary.cameraId != null
                   ? cameraNameMap.get(Number(summary.cameraId)) ||
                     `camera_id ${summary.cameraId}`
-                  : "全局摘要";
+                  : "全部摄像头";
 
               return (
                 <div key={summary.id} style={summaryCard}>
@@ -325,7 +452,7 @@ export default function SummaryPage() {
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: 15, fontWeight: 600 }}>
+                      <div data-testid="summary-title" style={{ fontSize: 15, fontWeight: 600 }}>
                         {cameraName}
                       </div>
                       <div

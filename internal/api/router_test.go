@@ -198,6 +198,131 @@ func TestGetVideoOverlayReturnsFaceFrames(t *testing.T) {
 	}
 }
 
+func TestMergePersonsAPIUsesTargetIDAndRejectsInvalidTarget(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+	if _, err := database.Conn().Exec(`
+		INSERT INTO cameras (id, name, ss_camera_id, enabled) VALUES (1, 'cam', 1, 1);
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (18, 1, 1, '/tmp/sample.mp4', 'sample.mp4', '2026-06-17T10:00:00Z', 60, 1, 'done');
+		INSERT INTO persons (id, label, category, face_count, is_merged) VALUES (1, 'A', 'unknown', 1, 0), (2, 'B', 'unknown', 1, 0);
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, person_id)
+		VALUES (81, 18, 1, '2026-06-17T10:00:01Z', 1, 'face', '[0,0,10,10]', 0.8, 1),
+		       (82, 18, 1, '2026-06-17T10:00:02Z', 2, 'face', '[0,0,10,10]', 0.9, 2)`); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(NewRouter(&Handler{DB: database}))
+	defer srv.Close()
+
+	invalidBody := bytes.NewBufferString(`{"person_ids":[1,2],"target_id":99,"target_label":"B"}`)
+	invalidResp, err := http.Post(srv.URL+"/api/persons/merge", "application/json", invalidBody)
+	if err != nil {
+		t.Fatalf("POST invalid merge: %v", err)
+	}
+	defer invalidResp.Body.Close()
+	if invalidResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected invalid target to return 400, got %d", invalidResp.StatusCode)
+	}
+
+	validBody := bytes.NewBufferString(`{"person_ids":[1,2],"target_id":2,"target_label":"B"}`)
+	validResp, err := http.Post(srv.URL+"/api/persons/merge", "application/json", validBody)
+	if err != nil {
+		t.Fatalf("POST valid merge: %v", err)
+	}
+	defer validResp.Body.Close()
+	if validResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected valid merge 200, got %d", validResp.StatusCode)
+	}
+	var targetDetections int
+	if err := database.Conn().QueryRow("SELECT COUNT(*) FROM detections WHERE person_id = 2").Scan(&targetDetections); err != nil {
+		t.Fatalf("query target detections: %v", err)
+	}
+	if targetDetections != 2 {
+		t.Fatalf("expected detections to move to target 2, got %d", targetDetections)
+	}
+}
+
+func TestGetVideoOverlayReturnsUnknownFaceFramesByTimeRange(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	if _, err := database.Conn().Exec(`
+		INSERT INTO cameras (id, name, ss_camera_id, enabled) VALUES (1, '正常-山东老家天井2', 1, 1);
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (18, 1, 1, '/tmp/sample.mp4', 'sample.mp4', '2026-06-17T14:57:33Z', 180, 1, 'done');
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, person_id)
+		VALUES
+		  (81, 18, 1, '2026-06-17T14:58:33Z', 60, 'face', '[396,309,419,338]', 0.79, NULL),
+		  (82, 18, 1, '2026-06-17T14:58:35Z', 62, 'face', '[382,484,423,527]', 0.73, NULL),
+		  (83, 18, 1, '2026-06-17T14:59:00Z', 87, 'face', '[10,10,20,20]', 0.55, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &Handler{DB: database}
+	srv := httptest.NewServer(NewRouter(h))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/videos/18/overlay?mode=face&start_offset_sec=60&end_offset_sec=62")
+	if err != nil {
+		t.Fatalf("GET unknown face overlay: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode overlay: %v", err)
+	}
+	frames := payload["frames"].([]any)
+	if len(frames) != 2 {
+		t.Fatalf("expected 2 unknown face frames, got %#v", payload["frames"])
+	}
+	firstBox := frames[0].(map[string]any)["boxes"].([]any)[0].(map[string]any)
+	if firstBox["label"] != "未识别人脸" || firstBox["type"] != "face" {
+		t.Fatalf("expected unknown face box, got %#v", firstBox)
+	}
+}
+
+func TestGetVideoOverlayReturnsUnknownBodyFramesByTimeRange(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	if _, err := database.Conn().Exec(`
+		INSERT INTO cameras (id, name, ss_camera_id, enabled) VALUES (1, '正常-山东老家天井2', 1, 1);
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (18, 1, 1, '/tmp/sample.mp4', 'sample.mp4', '2026-06-17T14:57:33Z', 180, 1, 'done');
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, body_identity_id)
+		VALUES
+		  (91, 18, 1, '2026-06-17T14:58:33Z', 60, 'person', '[356,302,466,555]', 0.78, NULL),
+		  (92, 18, 1, '2026-06-17T14:58:35Z', 62, 'person', '[346,450,477,702]', 0.86, NULL),
+		  (93, 18, 1, '2026-06-17T14:59:00Z', 87, 'person', '[10,10,20,20]', 0.55, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &Handler{DB: database}
+	srv := httptest.NewServer(NewRouter(h))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/videos/18/overlay?mode=body&start_offset_sec=60&end_offset_sec=62")
+	if err != nil {
+		t.Fatalf("GET unknown body overlay: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode overlay: %v", err)
+	}
+	frames := payload["frames"].([]any)
+	if len(frames) != 2 {
+		t.Fatalf("expected 2 unknown body frames, got %#v", payload["frames"])
+	}
+	firstBox := frames[0].(map[string]any)["boxes"].([]any)[0].(map[string]any)
+	if firstBox["label"] != "未识别人形" || firstBox["type"] != "body" {
+		t.Fatalf("expected unknown body box, got %#v", firstBox)
+	}
+}
+
 func TestGetVideoOverlayReturnsWholeVideoIdentityTrack(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
@@ -289,7 +414,7 @@ func TestGetVideoOverlayFallsBackForEventWithoutDetectionIDs(t *testing.T) {
 	}
 }
 
-func TestGetVideoOverlayUsesEventBBoxBeforeTimeWindowFallback(t *testing.T) {
+func TestGetVideoOverlayUsesEventDetectionIDsBeforeStaticBBox(t *testing.T) {
 	database := setupTestDB(t)
 	defer database.Close()
 
@@ -298,7 +423,7 @@ func TestGetVideoOverlayUsesEventBBoxBeforeTimeWindowFallback(t *testing.T) {
 		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
 		VALUES (18, 1, 1, '/tmp/event.mp4', 'event.mp4', '2026-06-16T04:55:12Z', 127, 1, 'done');
 		INSERT INTO events (id, camera_id, event_type, severity, start_time, end_time, detection_ids, bbox, confidence)
-		VALUES (7, 1, 'fall', 'medium', '2026-06-16T04:56:46Z', '2026-06-16T04:56:46Z', '[]', '[817.75,453.25,885.25,693.75]', 0.65);
+		VALUES (7, 1, 'fall', 'medium', '2026-06-16T04:56:46Z', '2026-06-16T04:56:46Z', '[101]', '[817.75,453.25,885.25,693.75]', 0.65);
 		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence)
 		VALUES
 		  (101, 18, 1, '2026-06-16T04:56:46Z', 94, 'person', '[200,100,320,300]', 0.66)`); err != nil {
@@ -324,8 +449,8 @@ func TestGetVideoOverlayUsesEventBBoxBeforeTimeWindowFallback(t *testing.T) {
 	boxes := firstFrame["boxes"].([]any)
 	firstBox := boxes[0].(map[string]any)
 	bbox := firstBox["bbox"].([]any)
-	if bbox[0].(float64) != 817.75 || bbox[1].(float64) != 453.25 || bbox[2].(float64) != 885.25 || bbox[3].(float64) != 693.75 {
-		t.Fatalf("expected event bbox, got %#v", firstBox["bbox"])
+	if bbox[0].(float64) != 200 || bbox[1].(float64) != 100 || bbox[2].(float64) != 320 || bbox[3].(float64) != 300 {
+		t.Fatalf("expected detection bbox, got %#v", firstBox["bbox"])
 	}
 }
 

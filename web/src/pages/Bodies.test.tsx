@@ -66,7 +66,11 @@ describe("BodiesPage", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByAltText("Body-1")).toBeTruthy();
+      const thumbnail = screen.getByAltText("Body-1");
+      expect(thumbnail).toBeTruthy();
+      expect(thumbnail.getAttribute("style")).toContain("width: 96px");
+      expect(thumbnail.getAttribute("style")).toContain("height: 96px");
+      expect(thumbnail.getAttribute("style")).toContain("object-fit: contain");
     });
   });
 
@@ -198,6 +202,62 @@ describe("BodiesPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText("系统设置页")).toBeTruthy();
+    });
+  });
+
+  it("opens batch merge dialog and submits the chosen target body", async () => {
+    const { getBodies, mergeBodies } = await import("../lib/api");
+    vi.mocked(getBodies).mockResolvedValueOnce([
+      {
+        id: 1,
+        label: "Body-A",
+        category: "family",
+        thumbnailPath: "body-a.jpg",
+        appearanceCount: 2,
+        linkedFacePersonId: null,
+        linkedFaceLabel: "",
+      },
+      {
+        id: 2,
+        label: "Body-B",
+        category: "unknown",
+        thumbnailPath: "body-b.jpg",
+        appearanceCount: 8,
+        linkedFacePersonId: null,
+        linkedFaceLabel: "",
+      },
+    ] as any);
+    vi.mocked(mergeBodies).mockResolvedValueOnce({ status: "ok" } as any);
+
+    render(
+      <MemoryRouter>
+        <BodiesPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Body-A")).toBeTruthy();
+      expect(screen.getByText("Body-B")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByLabelText("选择人形-1"));
+    fireEvent.click(screen.getByLabelText("选择人形-2"));
+    fireEvent.click(screen.getByText("批量合并 2 组"));
+
+    await waitFor(() => {
+      expect(screen.getByText("合并人形身份")).toBeTruthy();
+    });
+    expect((screen.getByLabelText("保留Body-B") as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getByLabelText("保留Body-A"));
+    fireEvent.click(screen.getByText("确认合并"));
+
+    await waitFor(() => {
+      expect(mergeBodies).toHaveBeenCalledWith({
+        bodyIds: [1, 2],
+        targetId: 1,
+        targetLabel: "Body-A",
+      });
     });
   });
 });

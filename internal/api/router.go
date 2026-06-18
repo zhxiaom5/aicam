@@ -813,14 +813,15 @@ func (h *Handler) updateBody(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) mergePersons(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PersonIDs   []int  `json:"person_ids"`
+		TargetID    int    `json:"target_id"`
 		TargetLabel string `json:"target_label"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, map[string]string{"error": "invalid body"})
 		return
 	}
-	if err := h.DB.MergePersons(body.PersonIDs, body.TargetLabel); err != nil {
-		writeJSON(w, map[string]string{"error": err.Error()})
+	if err := h.DB.MergePersons(body.PersonIDs, body.TargetID, body.TargetLabel); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})
@@ -829,14 +830,15 @@ func (h *Handler) mergePersons(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) mergeBodies(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		BodyIDs     []int  `json:"body_ids"`
+		TargetID    int    `json:"target_id"`
 		TargetLabel string `json:"target_label"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, map[string]string{"error": "invalid body"})
 		return
 	}
-	if err := h.DB.MergeBodies(body.BodyIDs, body.TargetLabel); err != nil {
-		writeJSON(w, map[string]string{"error": err.Error()})
+	if err := h.DB.MergeBodies(body.BodyIDs, body.TargetID, body.TargetLabel); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok"})

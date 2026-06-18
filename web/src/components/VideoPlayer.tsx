@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Play, Pause, SkipBack, SkipForward, Volume2, Maximize, Clock } from 'lucide-react'
+import { Play, Pause, SkipBack, SkipForward, Volume2, Maximize, Clock, ChevronsLeft, ChevronsRight } from 'lucide-react'
 import { getVideoOverlay } from '../lib/api'
 import type { VideoOverlayFrame } from '../lib/types'
 
@@ -22,6 +22,7 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [playbackRate, setPlaybackRate] = useState(1)
   const [error, setError] = useState(() => videoFileId ? '' : '当前检索结果没有关联可播放录像')
   const [overlayState, setOverlayState] = useState<{ key: string; frames: VideoOverlayFrame[]; coordinateWidth: number; coordinateHeight: number }>({
     key: '',
@@ -44,6 +45,11 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
     return `/api/videos/${videoFileId}/stream`
   }, [videoFileId])
   const overlayKey = `${videoFileId || 0}:${overlayMode || ''}:${overlaySourceId || 0}:${startOffsetSec ?? ''}:${endOffsetSec ?? ''}`
+
+  useEffect(() => {
+    if (!videoRef.current) return
+    videoRef.current.playbackRate = playbackRate
+  }, [playbackRate, streamURL])
 
   useEffect(() => {
     if (!videoFileId || !overlayMode || !overlaySourceId) {
@@ -158,6 +164,17 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
     setCurrentTime(clamped)
   }
 
+  function changePlaybackRate(direction: -1 | 1) {
+    setPlaybackRate((prev) => {
+      const currentIndex = playbackRates.findIndex((rate) => rate === prev)
+      const fallbackIndex = playbackRates.reduce((bestIndex, rate, index) => (
+        Math.abs(rate - prev) < Math.abs(playbackRates[bestIndex] - prev) ? index : bestIndex
+      ), 0)
+      const nextIndex = Math.max(0, Math.min(playbackRates.length - 1, (currentIndex >= 0 ? currentIndex : fallbackIndex) + direction))
+      return playbackRates[nextIndex]
+    })
+  }
+
   function formatTime(seconds: number) {
     const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0
     const h = Math.floor(safe / 3600)
@@ -228,6 +245,7 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
               const video = videoRef.current
               if (!video) return
               const loadedDuration = Number.isFinite(video.duration) ? video.duration : 0
+              video.playbackRate = playbackRate
               setDuration(loadedDuration)
               const initialSeek = startOffsetSec ?? frameOffsetSec
               const targetTime = Math.min(Math.max(initialSeek, 0), loadedDuration || initialSeek)
@@ -418,8 +436,17 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             }}
           />
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div
+          data-testid="video-control-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div data-testid="primary-video-controls" style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' }}>
             <button onClick={() => void togglePlay()} style={btnStyle} disabled={!streamURL}>
               {playing ? <Pause size={16} /> : <Play size={16} />}
             </button>
@@ -429,7 +456,43 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             <button onClick={() => seek(currentTime + 10)} style={btnStyle} disabled={!streamURL}>
               <SkipForward size={14} />
             </button>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'monospace', marginLeft: 8 }}>
+            <div style={speedControlStyle} aria-label="播放速度">
+              <button
+                type="button"
+                aria-label="慢放"
+                onClick={() => changePlaybackRate(-1)}
+                style={speedBtnStyle}
+                disabled={!streamURL || playbackRate <= playbackRates[0]}
+              >
+                <ChevronsLeft size={14} />
+              </button>
+              <span data-testid="playback-rate" style={speedValueStyle}>
+                {formatPlaybackRate(playbackRate)}
+              </span>
+              <button
+                type="button"
+                aria-label="快放"
+                onClick={() => changePlaybackRate(1)}
+                style={speedBtnStyle}
+                disabled={!streamURL || playbackRate >= playbackRates[playbackRates.length - 1]}
+              >
+                <ChevronsRight size={14} />
+              </button>
+            </div>
+          </div>
+          <div
+            data-testid="video-time-info"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '4px 10px',
+              flex: '1 1 180px',
+              minWidth: 0,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
               {formatTime(currentTime)} / {formatTime(duration)}
             </span>
             <span
@@ -438,16 +501,13 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
                 fontSize: 11,
                 color: hitAccent,
                 fontWeight: 800,
-                border: `1px solid ${hitAccent}55`,
-                borderRadius: 999,
-                padding: '2px 8px',
-                background: `${hitAccent}18`,
+                padding: '2px 0',
               }}
             >
               命中区间 {formatTime(highlightStart)} - {formatTime(highlightEnd)}
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <div data-testid="utility-video-controls" style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '0 0 auto' }}>
             <button style={btnStyle} disabled><Volume2 size={14} /></button>
             <button style={btnStyle} disabled><Clock size={14} /></button>
             <button
@@ -463,6 +523,12 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
       </div>
     </div>
   )
+}
+
+const playbackRates = [0.25, 0.5, 0.75, 1, 1.5, 2, 4, 8, 16]
+
+function formatPlaybackRate(rate: number) {
+  return `${Number.isInteger(rate) ? rate.toFixed(0) : rate.toString()}x`
 }
 
 function overlayColor(type: string) {
@@ -526,4 +592,31 @@ const btnStyle: React.CSSProperties = {
   borderRadius: 6, color: 'var(--text-secondary)', cursor: 'pointer',
   padding: '6px 8px', display: 'flex', alignItems: 'center',
   justifyContent: 'center', transition: 'all 0.15s',
+}
+
+const speedControlStyle: React.CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: '28px 44px 28px',
+  alignItems: 'center',
+  border: '1px solid var(--border-color)',
+  borderRadius: 6,
+  overflow: 'hidden',
+  background: 'rgba(255,255,255,0.03)',
+}
+
+const speedBtnStyle: React.CSSProperties = {
+  ...btnStyle,
+  border: 0,
+  borderRadius: 0,
+  padding: '6px',
+}
+
+const speedValueStyle: React.CSSProperties = {
+  minWidth: 44,
+  textAlign: 'center',
+  fontSize: 12,
+  fontWeight: 700,
+  color: 'var(--text-primary)',
+  fontFamily: 'monospace',
+  lineHeight: '26px',
 }

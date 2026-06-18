@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CheckSquare, ListTodo, RefreshCw, RotateCcw, Square } from 'lucide-react'
 import { batchReaggregateTasks, batchRerunTasks, getCameras, getTasks, reaggregateTask, rerunTask } from '../lib/api'
+import DateInput from '../components/DateInput'
 
 const statusOptions = [
   { value: '', label: '全部状态' },
@@ -261,8 +262,8 @@ export default function TasksPage() {
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}
         </select>
-        <input
-          type="date"
+        <DateInput
+          aria-label="任务日期"
           value={selectedDate}
           onChange={(e) => {
             setSelectedDate(e.target.value)

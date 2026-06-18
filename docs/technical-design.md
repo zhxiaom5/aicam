@@ -192,6 +192,7 @@ SurveillanceStation @TimeLapse 目录布局：
 - RESTful API，提供检索、摘要、管理接口
 - 人脸管理接口：`GET /api/persons`、`PUT /api/persons/{id}`、`POST /api/persons/merge`
 - 人形管理接口：`GET /api/bodies`、`PUT /api/bodies/{id}`、`POST /api/bodies/merge`、`POST /api/bodies/{id}/link-face`、`POST /api/bodies/{id}/unlink-face`
+- 批量合并接口支持 `target_id` 显式指定保留身份；后端必须校验目标身份属于本次选择且未被合并，并在事务内重挂 detections、identity_appearances，重建相关视频 appearance，刷新主身份 appearance 计数
 - 三模式检索接口：`GET /api/search/faces`、`GET /api/search/bodies`、`GET /api/search/events`
 - 当未传具体 `person_id` / `body_id` 过滤时，检索接口除了返回已聚类身份的 `identity_appearances`，还必须把未聚类 detection 现场聚合成“未识别人脸 / 未识别人形” appearance 一并返回
 - 左侧主导航应包含 `/events` 一级入口，展示名称为“危险事件”
@@ -203,6 +204,7 @@ SurveillanceStation @TimeLapse 目录布局：
   - 人形出现：`/search?mode=body&camera_id={camera_id}&date_from={date}&date_to={date}`
   - 危险事件：`/events?camera_id={camera_id}&date_from={date}&date_to={date}`
   - 若摘要为全局摘要且无 `camera_id`，则仅带日期过滤
+- 每日摘要页展示约定：后端可继续返回多条摄像头级 summary，前端默认按当前日期将所有摄像头级 summary 聚合成一张“全部摄像头”摘要；页面顶部提供日期与摄像头筛选，选择具体摄像头时仅聚合该摄像头数据，摘要卡内部不再提供二次筛选。
 - 提供任务查询接口，暴露 `analysis_tasks` 的真实状态、错误信息和关联摄像头/录像文件；列表项必须额外返回 `video_start_time`，供前端批量弹窗提取真实可选日期
 - 通过 `embed.FS` 托管 React 前端构建产物
 - 无状态设计，所有状态在 SQLite
@@ -549,6 +551,7 @@ Pillow>=10.0
 获取每日摘要列表。
 
 - `content` 为结构化摘要 JSON；前端必须解析并渲染为统计图和摘要信息，不能直接输出原始 JSON 文本
+- 前端默认消费同一日期的全部返回项并聚合展示为单张“全部摄像头”摘要；当用户选择具体摄像头时，按 `camera_id` 过滤或在前端过滤后展示单摄像头摘要
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -584,13 +587,30 @@ Pillow>=10.0
 ```json
 {
   "person_ids": [3, 7, 12],
+  "target_id": 3,
   "target_label": "访客-张"
 }
 ```
 
+未传 `target_id` 时兼容旧客户端，默认使用 `person_ids[0]`。合并后被合并 `persons.is_merged=1`，后续匹配和列表只使用 `is_merged=0` 的身份。
+
 #### GET /api/persons/{id}/faces
 
 查看某个人物的所有人脸样本。
+
+#### POST /api/bodies/merge
+
+合并多个人形候选身份为同一人形身份。
+
+```json
+{
+  "body_ids": [5, 9, 13],
+  "target_id": 9,
+  "target_label": "Body-9"
+}
+```
+
+未传 `target_id` 时兼容旧客户端，默认使用 `body_ids[0]`。合并后被合并 `body_identities.is_merged=1`，后续 ReID 匹配和列表只使用 `is_merged=0` 的身份。
 
 ### 4.4 设置接口
 
@@ -803,6 +823,7 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 - `persons.face_count` 与 `body_identities.appearance_count` 由 appearance 数回写，不再按帧级 detection 递增
 - 录像检索默认返回 appearance 级结果，点击播放跳转到 `start_offset_sec`
 - 前端播放器消费 `start_offset_sec/end_offset_sec/duration_sec`：默认 seek 到 `start_offset_sec`，并在进度条上叠加命中区间高亮，帮助用户理解该人脸/人形/危险事件在整段录像中的真实持续范围；当结果只有单帧或 `start_offset_sec=end_offset_sec` 时，前端按最小 1 秒采样窗口展示高亮，避免命中区间在控制条上不可见
+- 前端播放器提供统一播放速度控制，速度档位为 `0.25x/0.5x/0.75x/1x/1.5x/2x/4x/8x/16x`；控件由左侧慢放按钮、中央当前速度、右侧快放按钮组成，切换后必须同步设置原生 `<video>.playbackRate`
 - 前端播放器额外消费 `GET /api/videos/{id}/overlay` 返回的逐帧检测框时间线：人脸/人形模式按 `appearance_id` 反查对应 appearance 时间段内的 detections，危险事件模式按 `event_id` 优先使用事件自身触发对象 `bbox`，其次取 `detection_ids`，为空时按事件时间窗回退到该录像内的人形 detections；播放器仅显示“当前命中结果”的框，并且只在当前播放时间落入命中区间时显示；命中区间外必须隐藏 overlay，避免在非检测时间误导用户
 - `GET /api/videos/{id}/overlay` 必须返回 `coordinate_width/coordinate_height`，当前分析抽帧坐标系为 `1280x720`。前端绘制 bbox 时必须以该坐标系映射到播放器画面，不得直接使用源视频自然分辨率，否则 2560x1440 等源视频会出现检测框偏移。
 - 人脸/人形检索页调用 overlay 时使用 `scope=video`，加载同一身份在当前视频中的完整轨迹，避免点击单个 1 帧 appearance 后播放器只能显示静态框。播放器在相邻检测帧间隔不超过阈值时对 bbox 做线性插值；间隔过大时不跨 appearance 长距离漂移。

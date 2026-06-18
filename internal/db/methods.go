@@ -81,9 +81,9 @@ func (d *Database) GetPersons(category string) ([]Person, error) {
 	var rows *sql.Rows
 	var err error
 	if category == "" {
-		rows, err = d.conn.Query("SELECT id, label, category, thumbnail_path, face_count, is_merged, created_at FROM persons ORDER BY face_count DESC")
+		rows, err = d.conn.Query("SELECT id, label, category, thumbnail_path, face_count, is_merged, created_at FROM persons WHERE COALESCE(is_merged, 0) = 0 ORDER BY face_count DESC")
 	} else {
-		rows, err = d.conn.Query("SELECT id, label, category, thumbnail_path, face_count, is_merged, created_at FROM persons WHERE category = ? ORDER BY face_count DESC", category)
+		rows, err = d.conn.Query("SELECT id, label, category, thumbnail_path, face_count, is_merged, created_at FROM persons WHERE category = ? AND COALESCE(is_merged, 0) = 0 ORDER BY face_count DESC", category)
 	}
 	if err != nil {
 		return nil, err
@@ -152,19 +152,9 @@ func (d *Database) UpdateBody(id int, label string, category string) error {
 	return err
 }
 
-func (d *Database) MergePersons(ids []int, targetLabel string) error {
+func (d *Database) MergePersons(ids []int, targetID int, targetLabel string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(ids) < 2 {
-		return nil
-	}
-
-	targetID := ids[0]
-	if targetLabel != "" {
-		if _, err := d.conn.Exec("UPDATE persons SET label = ? WHERE id = ?", targetLabel, targetID); err != nil {
-			return err
-		}
-	}
 
 	tx, err := d.conn.Begin()
 	if err != nil {
@@ -172,56 +162,167 @@ func (d *Database) MergePersons(ids []int, targetLabel string) error {
 	}
 	defer tx.Rollback()
 
-	for _, id := range ids[1:] {
+	ids, targetID, err = validateMergeTargetTx(tx, "persons", ids, targetID)
+	if err != nil {
+		return err
+	}
+	affectedVideoIDs, err := collectMergeVideoIDsTx(tx, "person_id", ids)
+	if err != nil {
+		return err
+	}
+	if targetLabel != "" {
+		if _, err := tx.Exec("UPDATE persons SET label = ? WHERE id = ?", targetLabel, targetID); err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		if id == targetID {
+			continue
+		}
 		if _, err := tx.Exec("UPDATE detections SET person_id = ? WHERE person_id = ?", targetID, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE identity_appearances SET person_id = ? WHERE identity_type = 'face' AND person_id = ?", targetID, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("UPDATE persons SET is_merged = 1 WHERE id = ?", id); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE persons
-		SET face_count = (SELECT COUNT(*) FROM detections WHERE person_id = ?)
-		WHERE id = ?`, targetID, targetID); err != nil {
+	for _, videoID := range affectedVideoIDs {
+		if err := d.rebuildIdentityAppearancesForVideoTx(tx, videoID, 10, true); err != nil {
+			return err
+		}
+	}
+	if err := d.refreshIdentityAppearanceCountsTx(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (d *Database) MergeBodies(ids []int, targetLabel string) error {
+func (d *Database) MergeBodies(ids []int, targetID int, targetLabel string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(ids) < 2 {
-		return nil
-	}
 
-	targetID := ids[0]
 	tx, err := d.conn.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
+	ids, targetID, err = validateMergeTargetTx(tx, "body_identities", ids, targetID)
+	if err != nil {
+		return err
+	}
+	affectedVideoIDs, err := collectMergeVideoIDsTx(tx, "body_identity_id", ids)
+	if err != nil {
+		return err
+	}
 	if targetLabel != "" {
 		if _, err := tx.Exec("UPDATE body_identities SET label = ? WHERE id = ?", targetLabel, targetID); err != nil {
 			return err
 		}
 	}
 
-	for _, id := range ids[1:] {
+	for _, id := range ids {
+		if id == targetID {
+			continue
+		}
 		if _, err := tx.Exec("UPDATE detections SET body_identity_id = ? WHERE body_identity_id = ?", targetID, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE identity_appearances SET body_identity_id = ? WHERE identity_type = 'body' AND body_identity_id = ?", targetID, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("UPDATE body_identities SET is_merged = 1 WHERE id = ?", id); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE body_identities
-		SET appearance_count = (SELECT COUNT(*) FROM detections WHERE body_identity_id = ?)
-		WHERE id = ?`, targetID, targetID); err != nil {
+	for _, videoID := range affectedVideoIDs {
+		if err := d.rebuildIdentityAppearancesForVideoTx(tx, videoID, 10, true); err != nil {
+			return err
+		}
+	}
+	if err := d.refreshIdentityAppearanceCountsTx(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func validateMergeTargetTx(tx *sql.Tx, table string, ids []int, targetID int) ([]int, int, error) {
+	seen := map[int]bool{}
+	unique := []int{}
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) < 2 {
+		return nil, 0, fmt.Errorf("at least two identities are required")
+	}
+	if targetID == 0 {
+		targetID = unique[0]
+	}
+	if !seen[targetID] {
+		return nil, 0, fmt.Errorf("target_id must be included in selected ids")
+	}
+	for _, id := range unique {
+		var count int
+		if err := tx.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE id = ? AND COALESCE(is_merged, 0) = 0", table), id).Scan(&count); err != nil {
+			return nil, 0, err
+		}
+		if count == 0 {
+			return nil, 0, fmt.Errorf("identity %d does not exist or has been merged", id)
+		}
+	}
+	return unique, targetID, nil
+}
+
+func collectMergeVideoIDsTx(tx *sql.Tx, column string, ids []int) ([]int, error) {
+	videoIDs := map[int]bool{}
+	for _, id := range ids {
+		rows, err := tx.Query(fmt.Sprintf("SELECT DISTINCT video_file_id FROM detections WHERE %s = ?", column), id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var videoID int
+			if err := rows.Scan(&videoID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			videoIDs[videoID] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		rows, err = tx.Query(fmt.Sprintf("SELECT DISTINCT video_file_id FROM identity_appearances WHERE %s = ?", column), id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var videoID int
+			if err := rows.Scan(&videoID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			videoIDs[videoID] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	result := make([]int, 0, len(videoIDs))
+	for videoID := range videoIDs {
+		result = append(result, videoID)
+	}
+	return result, nil
 }
 
 func (d *Database) LinkBodyToFace(bodyID, personID int) error {
@@ -314,9 +415,9 @@ func (d *Database) GetVideoOverlayTimeline(videoFileID int, mode string, appeara
 
 	switch mode {
 	case "face":
-		return d.getFaceOverlayTimeline(videoFileID, appearanceID, scope)
+		return d.getFaceOverlayTimeline(videoFileID, appearanceID, startOffsetSec, endOffsetSec, scope)
 	case "body":
-		return d.getBodyOverlayTimeline(videoFileID, appearanceID, scope)
+		return d.getBodyOverlayTimeline(videoFileID, appearanceID, startOffsetSec, endOffsetSec, scope)
 	case "event":
 		return d.getEventOverlayTimeline(videoFileID, eventID, startOffsetSec, endOffsetSec)
 	default:
@@ -324,7 +425,27 @@ func (d *Database) GetVideoOverlayTimeline(videoFileID int, mode string, appeara
 	}
 }
 
-func (d *Database) getFaceOverlayTimeline(videoFileID int, appearanceID int, scope string) (*VideoOverlayTimeline, error) {
+func (d *Database) getFaceOverlayTimeline(videoFileID int, appearanceID int, startOffsetSec float64, endOffsetSec float64, scope string) (*VideoOverlayTimeline, error) {
+	if appearanceID <= 0 {
+		if endOffsetSec < startOffsetSec {
+			endOffsetSec = startOffsetSec
+		}
+		return d.collectOverlayFrames(
+			videoFileID,
+			"face",
+			appearanceID,
+			`SELECT id, COALESCE(timestamp,''), COALESCE(frame_offset_sec, 0), COALESCE(confidence, 0), COALESCE(bbox, '[]')
+			 FROM detections
+			 WHERE video_file_id = ? AND detection_type = 'face' AND person_id IS NULL
+			   AND frame_offset_sec >= ? AND frame_offset_sec <= ?
+			 ORDER BY frame_offset_sec, id`,
+			[]any{videoFileID, startOffsetSec, endOffsetSec},
+			func(float64) (string, string) {
+				return "face", "未识别人脸"
+			},
+		)
+	}
+
 	var appearanceVideoID int
 	var personID int
 	var startOffset float64
@@ -362,7 +483,27 @@ func (d *Database) getFaceOverlayTimeline(videoFileID int, appearanceID int, sco
 	)
 }
 
-func (d *Database) getBodyOverlayTimeline(videoFileID int, appearanceID int, scope string) (*VideoOverlayTimeline, error) {
+func (d *Database) getBodyOverlayTimeline(videoFileID int, appearanceID int, startOffsetSec float64, endOffsetSec float64, scope string) (*VideoOverlayTimeline, error) {
+	if appearanceID <= 0 {
+		if endOffsetSec < startOffsetSec {
+			endOffsetSec = startOffsetSec
+		}
+		return d.collectOverlayFrames(
+			videoFileID,
+			"body",
+			appearanceID,
+			`SELECT id, COALESCE(timestamp,''), COALESCE(frame_offset_sec, 0), COALESCE(confidence, 0), COALESCE(bbox, '[]')
+			 FROM detections
+			 WHERE video_file_id = ? AND detection_type = 'person' AND body_identity_id IS NULL
+			   AND frame_offset_sec >= ? AND frame_offset_sec <= ?
+			 ORDER BY frame_offset_sec, id`,
+			[]any{videoFileID, startOffsetSec, endOffsetSec},
+			func(float64) (string, string) {
+				return "body", "未识别人形"
+			},
+		)
+	}
+
 	var appearanceVideoID int
 	var bodyID int
 	var startOffset float64
@@ -416,6 +557,13 @@ func (d *Database) getEventOverlayTimeline(videoFileID int, eventID int, startOf
 	}
 
 	label := eventTypeLabel(eventType)
+	ids := parseJSONIntArray(detectionIDs)
+	if len(ids) > 0 {
+		timeline, err := d.collectOverlayFramesByDetectionIDs(videoFileID, eventID, ids, label)
+		if err == nil && len(timeline.Frames) > 0 {
+			return timeline, nil
+		}
+	}
 	if box, ok := overlayBoxFromDetection(eventID, "event-person", label, confidence, eventBBox); ok {
 		if startOffsetSec <= 0 && endOffsetSec <= 0 {
 			resolvedVideoID, _, _, resolvedStart, resolvedEnd := d.resolveEventVideoContext(cameraID, startTime, endTime)
@@ -435,13 +583,6 @@ func (d *Database) getEventOverlayTimeline(videoFileID int, eventID int, startOf
 				Boxes:          []VideoOverlayBox{box},
 			},
 		}), nil
-	}
-	ids := parseJSONIntArray(detectionIDs)
-	if len(ids) > 0 {
-		timeline, err := d.collectOverlayFramesByDetectionIDs(videoFileID, eventID, ids, label)
-		if err == nil && len(timeline.Frames) > 0 {
-			return timeline, nil
-		}
 	}
 
 	if startOffsetSec <= 0 && endOffsetSec <= 0 {
@@ -3014,7 +3155,7 @@ func (d *Database) GetPersonFaces(personID int) ([]PersonFace, error) {
 func (d *Database) GetPersonsWithEmbeddings() ([]Person, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	rows, err := d.conn.Query("SELECT id, label, category, face_embedding, thumbnail_path, face_count, is_merged, created_at FROM persons WHERE face_embedding IS NOT NULL")
+	rows, err := d.conn.Query("SELECT id, label, category, face_embedding, thumbnail_path, face_count, is_merged, created_at FROM persons WHERE face_embedding IS NOT NULL AND COALESCE(is_merged, 0) = 0")
 	if err != nil {
 		return nil, err
 	}

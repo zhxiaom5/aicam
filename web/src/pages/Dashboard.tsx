@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Activity, AlertTriangle, Camera, Cpu, HardDrive, RefreshCw, Users, Video } from 'lucide-react'
+import { Activity, AlertTriangle, Camera, Cpu, Eye, EyeOff, HardDrive, RefreshCw, Users, Video } from 'lucide-react'
 import { getCameras, getEvents, getInferenceStatus, getSearchBodies, getSearchFaces, getSystemStatus, getTimeline, reviewEvent, toThumbnailUrl } from '../lib/api'
-import EventCard from '../components/EventCard'
 
 function Spinner({ label = '加载中...' }: { label?: string }) {
   return (
@@ -45,6 +44,7 @@ export default function Dashboard() {
   const [events, setEvents] = useState<any[]>([])
   const [recentFaces, setRecentFaces] = useState<any[]>([])
   const [recentBodies, setRecentBodies] = useState<any[]>([])
+  const [reviewedActivities, setReviewedActivities] = useState<Set<string>>(() => new Set())
   const [timeline, setTimeline] = useState<any[]>([])
   const [loading, setLoading] = useState({
     status: true,
@@ -112,7 +112,19 @@ export default function Dashboard() {
     setEvents((prev) => prev.map((event) => event.id === eventId ? { ...event, reviewed: true } : event))
   }
 
-  const recentActivities = [
+  async function handleReviewActivity(item: RecentActivity) {
+    if (item.type === 'event') {
+      await handleReview(item.raw.id)
+      return
+    }
+    setReviewedActivities((prev) => {
+      const next = new Set(prev)
+      next.add(item.id)
+      return next
+    })
+  }
+
+  const recentActivities: RecentActivity[] = [
     ...events.slice(0, 6).map((event) => ({
       id: `event-${event.id}`,
       type: 'event' as const,
@@ -124,17 +136,18 @@ export default function Dashboard() {
       id: `face-${item.id}`,
       type: 'face' as const,
       timestamp: item.startTime || item.timestamp || '',
-      reviewed: true,
+      reviewed: reviewedActivities.has(`face-${item.id}`),
       raw: item,
     })),
     ...recentBodies.slice(0, 6).map((item) => ({
       id: `body-${item.id}`,
       type: 'body' as const,
       timestamp: item.startTime || item.timestamp || '',
-      reviewed: true,
+      reviewed: reviewedActivities.has(`body-${item.id}`),
       raw: item,
     })),
   ].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || ''))).slice(0, 6)
+  const unreviewedActivityCount = recentActivities.filter((item) => !item.reviewed).length
 
   return (
     <div>
@@ -243,42 +256,37 @@ export default function Dashboard() {
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
               {loading.events || loading.faces || loading.bodies
                 ? '加载中'
-                : `${events.filter((event) => !event.reviewed).length} 个危险事件未查看`}
+                : `${unreviewedActivityCount} 个活动未查看`}
             </span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {loading.events || loading.faces || loading.bodies ? (
               <Spinner label="最近活动加载中..." />
             ) : recentActivities.length > 0 ? recentActivities.map((item) => (
-              item.type === 'event' ? (
-                <EventCard
-                  key={item.id}
-                  event={item.raw}
-                  onReview={() => void handleReview(item.raw.id)}
-                  onClick={() => navigate(`/events?event_id=${item.raw.id}`)}
-                />
-              ) : (
-                <RecentAppearanceCard
-                  key={item.id}
-                  kind={item.type}
-                  item={item.raw}
-                  onClick={() => {
-                    const params = new URLSearchParams()
-                    params.set('mode', item.type)
-                    if (item.raw.cameraName) {
-                      const matchedCamera = cameras.find((camera) => camera.name === item.raw.cameraName)
-                      if (matchedCamera?.id) params.set('camera_id', String(matchedCamera.id))
-                    }
-                    const sourceDate = String(item.raw.startTime || item.raw.timestamp || '')
-                    if (sourceDate) {
-                      const day = sourceDate.slice(0, 10)
-                      params.set('date_from', day)
-                      params.set('date_to', day)
-                    }
-                    navigate(`/search?${params.toString()}`)
-                  }}
-                />
-              )
+              <RecentActivityCard
+                key={item.id}
+                activity={item}
+                onReview={() => void handleReviewActivity(item)}
+                onClick={() => {
+                  if (item.type === 'event') {
+                    navigate(`/events?event_id=${item.raw.id}`)
+                    return
+                  }
+                  const params = new URLSearchParams()
+                  params.set('mode', item.type)
+                  if (item.raw.cameraName) {
+                    const matchedCamera = cameras.find((camera) => camera.name === item.raw.cameraName)
+                    if (matchedCamera?.id) params.set('camera_id', String(matchedCamera.id))
+                  }
+                  const sourceDate = String(item.raw.startTime || item.raw.timestamp || '')
+                  if (sourceDate) {
+                    const day = sourceDate.slice(0, 10)
+                    params.set('date_from', day)
+                    params.set('date_to', day)
+                  }
+                  navigate(`/search?${params.toString()}`)
+                }}
+              />
             )) : <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>暂无最近活动</div>}
           </div>
           <button onClick={() => navigate('/events')} style={{ ...smallBtn, width: '100%', justifyContent: 'center', marginTop: 12 }}>
@@ -291,23 +299,40 @@ export default function Dashboard() {
   )
 }
 
-function RecentAppearanceCard({
-  kind,
-  item,
+type RecentActivity = {
+  id: string
+  type: 'face' | 'body' | 'event'
+  timestamp: string
+  reviewed: boolean
+  raw: any
+}
+
+function RecentActivityCard({
+  activity,
   onClick,
+  onReview,
 }: {
-  kind: 'face' | 'body'
-  item: any
+  activity: RecentActivity
   onClick: () => void
+  onReview: () => void
 }) {
-  const accent = kind === 'face' ? 'var(--accent-blue)' : 'var(--accent-green)'
-  const badge = kind === 'face' ? '人脸' : '人形'
+  const item = activity.raw
+  const isEvent = activity.type === 'event'
+  const accent = activity.type === 'face' ? 'var(--accent-blue)' : activity.type === 'body' ? 'var(--accent-green)' : severityColor(item.severity)
+  const badge = activity.type === 'face' ? '人脸' : activity.type === 'body' ? '人形' : '危险事件'
+  const title = isEvent ? eventLabel(item.eventType) : (item.identityLabel || item.personLabel || `未识别${badge}`)
   const timestamp = new Date(item.startTime || item.timestamp || '')
   const timeLabel = Number.isNaN(timestamp.getTime())
     ? (item.startTime || item.timestamp || '未记录时间')
     : `${timestamp.getMonth() + 1}月${timestamp.getDate()}日 ${timestamp.getHours().toString().padStart(2, '0')}:${timestamp.getMinutes().toString().padStart(2, '0')}`
   const durationSec = Number(item.durationSec || 0)
-  const durationLabel = durationSec > 0 ? `${Math.round(durationSec)}秒` : '瞬时命中'
+  const eventDurationSec = secondsBetween(item.startTime, item.endTime)
+  const durationLabel = isEvent
+    ? (eventDurationSec > 0 ? `${Math.round(eventDurationSec)}秒` : '瞬时事件')
+    : (durationSec > 0 ? `${Math.round(durationSec)}秒` : '瞬时命中')
+  const confidence = Number(item.confidence || 0)
+  const thumbnail = isEvent ? item.snapshotUrl : item.thumbnailUrl
+  const fileName = item.fileName || item.videoFile || '未关联录像'
 
   return (
     <button
@@ -324,6 +349,7 @@ function RecentAppearanceCard({
         display: 'grid',
         gridTemplateColumns: '84px 1fr',
         gap: 10,
+        opacity: activity.reviewed ? 0.72 : 1,
       }}
     >
       <div
@@ -337,10 +363,10 @@ function RecentAppearanceCard({
           justifyContent: 'center',
         }}
       >
-        {item.thumbnailUrl ? (
+        {thumbnail ? (
           <img
-            src={toThumbnailUrl(item.thumbnailUrl)}
-            alt={item.identityLabel || item.personLabel || badge}
+            src={toThumbnailUrl(thumbnail)}
+            alt={title}
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
         ) : (
@@ -361,21 +387,81 @@ function RecentAppearanceCard({
           >
             {badge}
           </span>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            {(Number(item.confidence || 0) * 100).toFixed(0)}%
-          </span>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{(confidence * 100).toFixed(0)}%</span>
         </div>
         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
-          {item.identityLabel || item.personLabel || `未识别${badge}`}
+          {title}
         </div>
         <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.6 }}>
           <div>{item.cameraName}</div>
           <div>{timeLabel} · 持续 {durationLabel}</div>
-          <div>{item.fileName || '未关联录像'}</div>
+          <div>{fileName}</div>
+          {isEvent && <div>{item.reviewed ? '已查看' : '未查看'}</div>}
+        </div>
+        <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            aria-label={`${activity.reviewed ? '已查看' : '标为已查看'} ${title}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onReview()
+            }}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: activity.reviewed ? 'var(--accent-green)' : 'var(--text-muted)',
+              cursor: 'pointer',
+              fontSize: 11,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '4px 0',
+            }}
+          >
+            {activity.reviewed ? <Eye size={12} /> : <EyeOff size={12} />}
+            {activity.reviewed ? '已查看' : '标为已查看'}
+          </button>
         </div>
       </div>
     </button>
   )
+}
+
+function eventLabel(eventType: string) {
+  switch (eventType) {
+    case 'danger_zone':
+      return '危险区域进入'
+    case 'climbing':
+      return '攀爬'
+    case 'fall':
+      return '跌倒/躺倒'
+    case 'still':
+      return '长时间静止'
+    case 'child_alone':
+      return '孩子独自出现'
+    case 'stranger_near_child':
+      return '陌生人靠近孩子'
+    default:
+      return eventType || '危险事件'
+  }
+}
+
+function severityColor(severity: string) {
+  switch (severity) {
+    case 'high':
+      return 'var(--accent-red)'
+    case 'medium':
+      return 'var(--accent-yellow)'
+    default:
+      return 'var(--accent-green)'
+  }
+}
+
+function secondsBetween(start: string, end: string) {
+  const startDate = new Date(start)
+  const endDate = new Date(end)
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) return 0
+  return Math.max(0, (endDate.getTime() - startDate.getTime()) / 1000)
 }
 
 const panelStyle: React.CSSProperties = {

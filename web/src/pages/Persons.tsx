@@ -10,7 +10,7 @@ import {
   mergePersons,
   updatePerson,
 } from "../lib/api";
-import { normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
+import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
 
 function PersonChart({
   personId,
@@ -44,6 +44,10 @@ export default function PersonsPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [savingId, setSavingId] = useState<number | null>(null);
   const [previewPerson, setPreviewPerson] = useState<any | null>(null);
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [mergeTargetId, setMergeTargetId] = useState<number | null>(null);
+  const [mergeError, setMergeError] = useState("");
+  const [mergeRunning, setMergeRunning] = useState(false);
 
   useEffect(() => {
     void load();
@@ -87,15 +91,37 @@ export default function PersonsPage() {
     }
   }
 
+  const selectedPeople = persons.filter((person) => selectedIds.includes(person.id));
+
+  function openMergeDialog() {
+    if (selectedPeople.length < 2) return;
+    const defaultTarget = [...selectedPeople].sort(
+      (left, right) => Number(right.faceCount || 0) - Number(left.faceCount || 0),
+    )[0];
+    setMergeTargetId(defaultTarget?.id || selectedPeople[0].id);
+    setMergeError("");
+    setMergeDialogOpen(true);
+  }
+
   async function handleMerge() {
     if (selectedIds.length < 2) return;
-    const target = persons.find((person) => person.id === selectedIds[0]);
-    await mergePersons({
-      personIds: selectedIds,
-      targetLabel: target?.label || "",
-    });
-    setSelectedIds([]);
-    await load();
+    const target = persons.find((person) => person.id === mergeTargetId) || selectedPeople[0];
+    setMergeRunning(true);
+    setMergeError("");
+    try {
+      await mergePersons({
+        personIds: selectedIds,
+        targetId: target?.id,
+        targetLabel: target?.label || "",
+      });
+      setSelectedIds([]);
+      setMergeDialogOpen(false);
+      await load();
+    } catch (error) {
+      setMergeError(error instanceof Error ? error.message : "合并失败");
+    } finally {
+      setMergeRunning(false);
+    }
   }
 
   function openSearch(personId: number) {
@@ -141,8 +167,8 @@ export default function PersonsPage() {
           </p>
         </div>
         {selectedIds.length >= 2 && (
-          <button onClick={() => void handleMerge()} style={actionBtn}>
-            <Merge size={14} /> 合并 {selectedIds.length} 人
+          <button onClick={openMergeDialog} style={actionBtn}>
+            <Merge size={14} /> 批量合并 {selectedIds.length} 人
           </button>
         )}
       </div>
@@ -206,10 +232,10 @@ export default function PersonsPage() {
                         src={person.thumbnailUrl}
                         alt={person.label}
                         style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: 10,
-                          objectFit: "cover",
+                          width: 96,
+                          height: 96,
+                          borderRadius: 14,
+                          objectFit: "contain",
                           border: "1px solid var(--border-color)",
                           background: "#0a0a0a",
                           display: "block",
@@ -219,16 +245,16 @@ export default function PersonsPage() {
                   ) : (
                     <div
                       style={{
-                        width: 40,
-                        height: 40,
-                        borderRadius: 10,
+                        width: 96,
+                        height: 96,
+                        borderRadius: 14,
                         background: "rgba(75,131,255,0.12)",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
                       }}
                     >
-                      <Users size={18} color="var(--accent-blue)" />
+                      <Users size={28} color="var(--accent-blue)" />
                     </div>
                   )}
                   <div>
@@ -249,6 +275,7 @@ export default function PersonsPage() {
                   }}
                 >
                   <input
+                    aria-label={`选择人脸-${person.id}`}
                     type="checkbox"
                     checked={selectedIds.includes(person.id)}
                     onChange={(e) =>
@@ -414,6 +441,65 @@ export default function PersonsPage() {
           </div>
         </div>
       )}
+      {mergeDialogOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="合并人脸身份"
+          onClick={() => !mergeRunning && setMergeDialogOpen(false)}
+          style={modalOverlayStyle}
+        >
+          <div onClick={(event) => event.stopPropagation()} style={modalContentStyle}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>合并人脸身份</div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                  选择一个身份作为主身份，其余身份的历史记录和后续识别都会归到它名下。
+                </div>
+              </div>
+              <button type="button" onClick={() => setMergeDialogOpen(false)} disabled={mergeRunning} style={smallBtn}>
+                <X size={14} /> 关闭
+              </button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
+              {selectedPeople.map((person) => (
+                <label key={person.id} style={mergeOptionStyle}>
+                  <input
+                    type="radio"
+                    name="merge-person-target"
+                    aria-label={`保留${person.label}`}
+                    checked={mergeTargetId === person.id}
+                    onChange={() => setMergeTargetId(person.id)}
+                  />
+                  {person.thumbnailUrl ? (
+                    <img src={person.thumbnailUrl} alt="" style={mergeThumbStyle} />
+                  ) : (
+                    <div style={{ ...mergeThumbStyle, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(75,131,255,0.12)" }}>
+                      <Users size={16} color="var(--accent-blue)" />
+                    </div>
+                  )}
+                  <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+                    <strong style={{ fontSize: 13 }}>{person.label}</strong>
+                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {person.faceCount || 0} 次出现 · {getIdentityCategoryLabel(person.category, categories)}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div style={mergeWarningStyle}>
+              合并后其他身份会从列表隐藏，录像检索、每日摘要和趋势统计会统一归属到主身份。当前版本不支持直接撤销。
+            </div>
+            {mergeError && <div style={errorTextStyle}>{mergeError}</div>}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+              <button type="button" onClick={() => setMergeDialogOpen(false)} disabled={mergeRunning} style={actionBtn}>取消</button>
+              <button type="button" onClick={() => void handleMerge()} disabled={mergeRunning || !mergeTargetId} style={primaryBtn}>
+                <Merge size={14} /> {mergeRunning ? "合并中..." : "确认合并"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -490,4 +576,48 @@ const previewImageFrameStyle: React.CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   overflow: "hidden",
+};
+
+const mergeOptionStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: 10,
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "rgba(255,255,255,0.02)",
+  cursor: "pointer",
+};
+
+const mergeThumbStyle: React.CSSProperties = {
+  width: 72,
+  height: 72,
+  borderRadius: 10,
+  objectFit: "contain",
+  background: "#0a0a0a",
+  border: "1px solid var(--border-color)",
+};
+
+const mergeWarningStyle: React.CSSProperties = {
+  marginTop: 12,
+  padding: 10,
+  borderRadius: 8,
+  background: "rgba(245,158,11,0.1)",
+  border: "1px solid rgba(245,158,11,0.25)",
+  color: "#fbbf24",
+  fontSize: 12,
+  lineHeight: 1.6,
+};
+
+const errorTextStyle: React.CSSProperties = {
+  marginTop: 10,
+  color: "#f87171",
+  fontSize: 12,
+};
+
+const primaryBtn: React.CSSProperties = {
+  ...actionBtn,
+  background: "var(--accent-blue)",
+  borderColor: "var(--accent-blue)",
+  color: "#fff",
 };

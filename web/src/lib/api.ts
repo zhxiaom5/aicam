@@ -223,12 +223,14 @@ export async function updateBody(
 
 export async function mergeBodies(payload: {
   bodyIds: number[];
+  targetId?: number;
   targetLabel: string;
 }) {
   return request<any>("/bodies/merge", {
     method: "POST",
     body: JSON.stringify({
       body_ids: payload.bodyIds,
+      target_id: payload.targetId,
       target_label: payload.targetLabel,
     }),
   });
@@ -294,12 +296,14 @@ export async function updatePerson(
 
 export async function mergePersons(payload: {
   personIds: number[];
+  targetId?: number;
   targetLabel: string;
 }) {
   return request<any>("/persons/merge", {
     method: "POST",
     body: JSON.stringify({
       person_ids: payload.personIds,
+      target_id: payload.targetId,
       target_label: payload.targetLabel,
     }),
   });

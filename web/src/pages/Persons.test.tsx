@@ -68,7 +68,11 @@ describe('PersonsPage', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByAltText('张三')).toBeTruthy()
+      const thumbnail = screen.getByAltText('张三')
+      expect(thumbnail).toBeTruthy()
+      expect(thumbnail.getAttribute('style')).toContain('width: 96px')
+      expect(thumbnail.getAttribute('style')).toContain('height: 96px')
+      expect(thumbnail.getAttribute('style')).toContain('object-fit: contain')
     })
   })
 
@@ -219,6 +223,58 @@ describe('PersonsPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText('系统设置页')).toBeTruthy()
+    })
+  })
+
+  it('opens batch merge dialog and submits the chosen target person', async () => {
+    const { getPersons, mergePersons } = await import('../lib/api')
+    vi.mocked(getPersons).mockResolvedValueOnce([
+      {
+        id: 1,
+        label: '阿姨',
+        category: 'family',
+        thumbnailUrl: '/api/thumbnails?path=face-1.jpg',
+        faceCount: 3,
+      },
+      {
+        id: 2,
+        label: '正正',
+        category: 'child',
+        thumbnailUrl: '/api/thumbnails?path=face-2.jpg',
+        faceCount: 9,
+      },
+    ] as any)
+    vi.mocked(mergePersons).mockResolvedValueOnce({ status: 'ok' } as any)
+
+    render(
+      <MemoryRouter>
+        <PersonsPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('阿姨')).toBeTruthy()
+      expect(screen.getByText('正正')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByLabelText('选择人脸-1'))
+    fireEvent.click(screen.getByLabelText('选择人脸-2'))
+    fireEvent.click(screen.getByText('批量合并 2 人'))
+
+    await waitFor(() => {
+      expect(screen.getByText('合并人脸身份')).toBeTruthy()
+    })
+    expect((screen.getByLabelText('保留正正') as HTMLInputElement).checked).toBe(true)
+
+    fireEvent.click(screen.getByLabelText('保留阿姨'))
+    fireEvent.click(screen.getByText('确认合并'))
+
+    await waitFor(() => {
+      expect(mergePersons).toHaveBeenCalledWith({
+        personIds: [1, 2],
+        targetId: 1,
+        targetLabel: '阿姨',
+      })
     })
   })
 })

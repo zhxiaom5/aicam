@@ -204,7 +204,7 @@ describe("Dashboard", () => {
     await waitFor(() => {
       expect(screen.getByText("跌倒/躺倒")).toBeTruthy();
     });
-    fireEvent.click(screen.getByText("标为已查看"));
+    fireEvent.click(screen.getByLabelText("标为已查看 跌倒/躺倒"));
 
     await waitFor(() => {
       expect(apiMocks.reviewEvent).toHaveBeenCalledWith(7, true);
@@ -247,5 +247,29 @@ describe("Dashboard", () => {
     expect(screen.getByText("跌倒/躺倒")).toBeTruthy();
     expect(screen.getByText("人脸")).toBeTruthy();
     expect(screen.getByText("人形")).toBeTruthy();
+    expect(screen.getByText("3 个活动未查看")).toBeTruthy();
+    expect(screen.queryByText("危险事件未查看")).toBeNull();
+  });
+
+  it("marks face and body recent activities as reviewed in the dashboard list", async () => {
+    render(
+      <MemoryRouter>
+        <Dashboard />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("3 个活动未查看")).toBeTruthy();
+    });
+
+    const reviewButtons = screen.getAllByText("标为已查看");
+    expect(reviewButtons.length).toBeGreaterThanOrEqual(3);
+
+    fireEvent.click(reviewButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText("2 个活动未查看")).toBeTruthy();
+    });
+    expect(screen.getByText("已查看")).toBeTruthy();
   });
 });

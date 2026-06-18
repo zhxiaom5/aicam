@@ -945,6 +945,118 @@ func TestReassignCameraReferences(t *testing.T) {
 	}
 }
 
+func TestMergePersonsReassignsDetectionsAppearancesAndHidesMergedIdentity(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	if _, err := db.conn.Exec(`
+		INSERT INTO cameras (id, name, ss_camera_id, enabled) VALUES (1, 'cam', 1, 1);
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (10, 1, 1, '/tmp/merge-face.mp4', 'merge-face.mp4', '2026-06-17T10:00:00Z', 60, 1, 'done');
+		INSERT INTO persons (id, label, category, face_count, is_merged) VALUES
+			(1, '主身份', 'family', 1, 0),
+			(2, '待合并', 'unknown', 1, 0);
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, person_id)
+		VALUES
+			(101, 10, 1, '2026-06-17T10:00:10Z', 10, 'face', '[0,0,10,10]', 0.80, 1),
+			(102, 10, 1, '2026-06-17T10:00:12Z', 12, 'face', '[1,1,11,11]', 0.90, 2);
+		INSERT INTO identity_appearances (id, identity_type, person_id, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, duration_sec, detection_count, best_detection_id, confidence)
+		VALUES
+			(201, 'face', 1, 10, 1, '2026-06-17T10:00:10Z', '2026-06-17T10:00:10Z', 10, 10, 1, 1, 101, 0.80),
+			(202, 'face', 2, 10, 1, '2026-06-17T10:00:12Z', '2026-06-17T10:00:12Z', 12, 12, 1, 1, 102, 0.90);`); err != nil {
+		t.Fatalf("seed merge persons: %v", err)
+	}
+
+	if err := db.MergePersons([]int{1, 2}, 1, "主身份"); err != nil {
+		t.Fatalf("MergePersons: %v", err)
+	}
+
+	var detCount, mergedFlag, appearanceCount, detectionCount int
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM detections WHERE person_id = 1").Scan(&detCount); err != nil {
+		t.Fatalf("query detections: %v", err)
+	}
+	if err := db.conn.QueryRow("SELECT is_merged FROM persons WHERE id = 2").Scan(&mergedFlag); err != nil {
+		t.Fatalf("query merged flag: %v", err)
+	}
+	if err := db.conn.QueryRow("SELECT COUNT(*), COALESCE(MAX(detection_count),0) FROM identity_appearances WHERE identity_type = 'face' AND person_id = 1").Scan(&appearanceCount, &detectionCount); err != nil {
+		t.Fatalf("query appearances: %v", err)
+	}
+	if detCount != 2 || mergedFlag != 1 || appearanceCount != 1 || detectionCount != 2 {
+		t.Fatalf("expected detections=2 merged=1 appearances=1 detectionCount=2, got detections=%d merged=%d appearances=%d detectionCount=%d", detCount, mergedFlag, appearanceCount, detectionCount)
+	}
+
+	persons, err := db.GetPersons("")
+	if err != nil {
+		t.Fatalf("GetPersons: %v", err)
+	}
+	if len(persons) != 1 || persons[0].ID != 1 || persons[0].FaceCount != 1 {
+		t.Fatalf("expected only target person with one appearance, got %#v", persons)
+	}
+	results, total, err := db.SearchFaces(1, 0, "", "", 1, 10)
+	if err != nil {
+		t.Fatalf("SearchFaces: %v", err)
+	}
+	if total != 1 || len(results) != 1 || results[0].DetectionCount != 2 {
+		t.Fatalf("expected merged search result with two detections, total=%d results=%#v", total, results)
+	}
+}
+
+func TestMergeBodiesReassignsDetectionsAppearancesAndHidesMergedIdentity(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	if _, err := db.conn.Exec(`
+		INSERT INTO cameras (id, name, ss_camera_id, enabled) VALUES (1, 'cam', 1, 1);
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (11, 1, 1, '/tmp/merge-body.mp4', 'merge-body.mp4', '2026-06-17T11:00:00Z', 60, 1, 'done');
+		INSERT INTO body_identities (id, label, category, appearance_count, is_merged, link_status) VALUES
+			(1, 'Body-A', 'family', 1, 0, 'unlinked'),
+			(2, 'Body-B', 'unknown', 1, 0, 'unlinked');
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, body_identity_id)
+		VALUES
+			(111, 11, 1, '2026-06-17T11:00:10Z', 10, 'person', '[0,0,10,30]', 0.80, 1),
+			(112, 11, 1, '2026-06-17T11:00:12Z', 12, 'person', '[1,1,11,31]', 0.90, 2);
+		INSERT INTO identity_appearances (id, identity_type, body_identity_id, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, duration_sec, detection_count, best_detection_id, confidence)
+		VALUES
+			(211, 'body', 1, 11, 1, '2026-06-17T11:00:10Z', '2026-06-17T11:00:10Z', 10, 10, 1, 1, 111, 0.80),
+			(212, 'body', 2, 11, 1, '2026-06-17T11:00:12Z', '2026-06-17T11:00:12Z', 12, 12, 1, 1, 112, 0.90);`); err != nil {
+		t.Fatalf("seed merge bodies: %v", err)
+	}
+
+	if err := db.MergeBodies([]int{1, 2}, 1, "Body-A"); err != nil {
+		t.Fatalf("MergeBodies: %v", err)
+	}
+
+	var detCount, mergedFlag, appearanceCount, detectionCount int
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM detections WHERE body_identity_id = 1").Scan(&detCount); err != nil {
+		t.Fatalf("query detections: %v", err)
+	}
+	if err := db.conn.QueryRow("SELECT is_merged FROM body_identities WHERE id = 2").Scan(&mergedFlag); err != nil {
+		t.Fatalf("query merged flag: %v", err)
+	}
+	if err := db.conn.QueryRow("SELECT COUNT(*), COALESCE(MAX(detection_count),0) FROM identity_appearances WHERE identity_type = 'body' AND body_identity_id = 1").Scan(&appearanceCount, &detectionCount); err != nil {
+		t.Fatalf("query appearances: %v", err)
+	}
+	if detCount != 2 || mergedFlag != 1 || appearanceCount != 1 || detectionCount != 2 {
+		t.Fatalf("expected detections=2 merged=1 appearances=1 detectionCount=2, got detections=%d merged=%d appearances=%d detectionCount=%d", detCount, mergedFlag, appearanceCount, detectionCount)
+	}
+
+	bodies, err := db.GetBodies("")
+	if err != nil {
+		t.Fatalf("GetBodies: %v", err)
+	}
+	if len(bodies) != 1 || bodies[0].ID != 1 || bodies[0].AppearanceCount != 1 {
+		t.Fatalf("expected only target body with one appearance, got %#v", bodies)
+	}
+	results, total, err := db.SearchBodies(1, 0, 0, "", "", 1, 10)
+	if err != nil {
+		t.Fatalf("SearchBodies: %v", err)
+	}
+	if total != 1 || len(results) != 1 || results[0].DetectionCount != 2 {
+		t.Fatalf("expected merged body search result with two detections, total=%d results=%#v", total, results)
+	}
+}
+
 func TestResetInterruptedAnalysisTasks(t *testing.T) {
 	db := mustOpen(t)
 	defer db.Close()

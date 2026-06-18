@@ -99,6 +99,63 @@ describe('VideoPlayer', () => {
     expect(highlight.getAttribute('style')).toContain('width: 4.166666666666666%')
   })
 
+  it('adjusts playback speed with slow and fast controls', () => {
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="sample.mp4"
+        cameraName="山东老家天井2"
+        timestamp="2026-04-15T17:04:42Z"
+        frameOffsetSec={187}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'playbackRate', { configurable: true, writable: true, value: 1 })
+
+    expect(screen.getByTestId('playback-rate').textContent).toBe('1x')
+
+    fireEvent.click(screen.getByLabelText('快放'))
+    expect(screen.getByTestId('playback-rate').textContent).toBe('1.5x')
+    expect(video.playbackRate).toBe(1.5)
+
+    fireEvent.click(screen.getByLabelText('快放'))
+    expect(screen.getByTestId('playback-rate').textContent).toBe('2x')
+    expect(video.playbackRate).toBe(2)
+
+    fireEvent.click(screen.getByLabelText('慢放'))
+    expect(screen.getByTestId('playback-rate').textContent).toBe('1.5x')
+    expect(video.playbackRate).toBe(1.5)
+  })
+
+  it('keeps playback controls from compressing the timestamp and hit range', () => {
+    render(
+      <VideoPlayer
+        videoFileId={18}
+        videoFile="sample.mp4"
+        cameraName="山东老家天井2"
+        timestamp="2026-04-15T17:04:42Z"
+        frameOffsetSec={187}
+        startOffsetSec={180}
+        endOffsetSec={205}
+        overlayMode="face"
+        overlaySourceId={7}
+      />,
+    )
+
+    const controlBar = screen.getByTestId('video-control-bar')
+    const primaryControls = screen.getByTestId('primary-video-controls')
+    const timeInfo = screen.getByTestId('video-time-info')
+    const utilityControls = screen.getByTestId('utility-video-controls')
+
+    expect(controlBar.getAttribute('style')).toContain('flex-wrap: wrap')
+    expect(primaryControls.getAttribute('style')).toContain('flex: 0 0 auto')
+    expect(timeInfo.getAttribute('style')).toContain('flex-wrap: wrap')
+    expect(timeInfo.getAttribute('style')).toContain('min-width: 0')
+    expect(utilityControls.getAttribute('style')).toContain('flex: 0 0 auto')
+    expect(screen.getByTestId('playback-rate').getAttribute('style')).toContain('min-width: 44px')
+  })
+
   it('renders overlay labels and updates to the nearest frame on time changes', async () => {
     render(
       <VideoPlayer
@@ -431,6 +488,8 @@ describe('VideoPlayer', () => {
     const hitRange = screen.getByTestId('hit-range-text')
     expect(hitRange.textContent).toContain('命中区间 00:00:10 - 00:00:20')
     expect(hitRange.getAttribute('style')).toContain('font-weight: 800')
+    expect(hitRange.getAttribute('style')).not.toContain('border:')
+    expect(hitRange.getAttribute('style')).not.toContain('background:')
 
     expect(await screen.findByTestId('video-overlay')).toBeTruthy()
 

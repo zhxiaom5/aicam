@@ -23,6 +23,7 @@ import {
   toThumbnailUrl,
 } from "../lib/api";
 import VideoPlayer from "../components/VideoPlayer";
+import DateInput from "../components/DateInput";
 import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
 import { EVENT_TYPE_LABELS, type DetectionResult, type EventItem, type EventType } from "../lib/types";
 
@@ -452,8 +453,8 @@ export default function SearchPage() {
             </div>
             <div style={filterGroupStyle}>
               <Calendar size={14} color="var(--text-muted)" />
-              <input
-                type="date"
+              <DateInput
+                aria-label="开始日期"
                 value={dateFrom}
                 onChange={(e) => {
                   setDateFrom(e.target.value);
@@ -467,8 +468,8 @@ export default function SearchPage() {
               <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
                 至
               </span>
-              <input
-                type="date"
+              <DateInput
+                aria-label="结束日期"
                 value={dateTo}
                 onChange={(e) => {
                   setDateTo(e.target.value);
@@ -824,7 +825,7 @@ export default function SearchPage() {
               overlaySourceId={
                 selectedResult.identityType === "event"
                   ? selectedResult.id
-                  : selectedResult.appearanceId
+                  : selectedResult.appearanceId ?? selectedResult.id
               }
               onClose={() => setSelectedResult(null)}
             />
