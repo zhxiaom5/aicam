@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -269,6 +270,8 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 
 	var cmd *exec.Cmd
 	var frameStream <-chan ffmpegFrame
+	var stderr *bytes.Buffer
+	var readErr error
 	if frameMode == "seek" {
 		duration := vf.DurationSec
 		if duration <= 0 {
@@ -288,7 +291,7 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 		}
 
 		// Capture stderr for diagnostics
-		stderr := new(bytes.Buffer)
+		stderr = new(bytes.Buffer)
 		cmd.Stderr = stderr
 
 		if err := cmd.Start(); err != nil {
@@ -353,6 +356,7 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 		}
 		if frame.Err != nil {
 			log.Printf("  read frame error: %v", frame.Err)
+			readErr = frame.Err
 			break
 		}
 
@@ -375,7 +379,26 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 	flushBatch()
 
 	if cmd != nil {
-		_ = cmd.Wait()
+		if err := cmd.Wait(); err != nil {
+			message := strings.TrimSpace(stderr.String())
+			if message != "" {
+				return perf.finish(processedOffset - vf.LastAnalyzedOffset), fmt.Errorf("ffmpeg failed: %w: %s", err, message)
+			}
+			return perf.finish(processedOffset - vf.LastAnalyzedOffset), fmt.Errorf("ffmpeg failed: %w", err)
+		}
+	}
+	if readErr != nil {
+		return perf.finish(processedOffset - vf.LastAnalyzedOffset), readErr
+	}
+	if frameCount == 0 {
+		message := ""
+		if stderr != nil {
+			message = strings.TrimSpace(stderr.String())
+		}
+		if message != "" {
+			return perf.finish(0), fmt.Errorf("no frames extracted from %s: %s", vf.FileName, message)
+		}
+		return perf.finish(0), fmt.Errorf("no frames extracted from %s", vf.FileName)
 	}
 
 	reclusterStart := time.Now()
@@ -386,7 +409,9 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 		log.Printf("  recluster faces: %v", err)
 	}
 	perf.addStage("recluster_ms", time.Since(reclusterStart))
-	a.db.UpdateVideoFileStatus(vf.ID, "done")
+	if err := a.db.CompleteVideoFileAnalysis(vf.ID, frameCount, processedOffset); err != nil {
+		log.Printf("  update video completion: %v", err)
+	}
 
 	result := perf.finish(processedOffset - vf.LastAnalyzedOffset)
 	log.Printf("  done: %d frames analyzed from %s speed=%.2fx slowest=%s p50=%.1fms p95=%.1fms",
@@ -399,8 +424,8 @@ func buildFFmpegFrameArgs(filePath string, offset float64, frameIntervalSec floa
 		"-hide_banner",
 		"-loglevel", "error",
 		"-nostdin",
-		"-hwaccel", "videotoolbox",
 	}
+	args = append(args, ffmpegHardwareAccelArgs()...)
 	if frameMode == "keyframe" {
 		args = append(args, "-skip_frame", "nokey")
 	}
@@ -419,6 +444,13 @@ func buildFFmpegFrameArgs(filePath string, offset float64, frameIntervalSec floa
 		"-",
 	)
 	return args
+}
+
+func ffmpegHardwareAccelArgs() []string {
+	if runtime.GOOS == "darwin" {
+		return []string{"-hwaccel", "videotoolbox"}
+	}
+	return nil
 }
 
 func ffmpegFPSForInterval(intervalSec float64) string {

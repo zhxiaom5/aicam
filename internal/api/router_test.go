@@ -549,15 +549,19 @@ func TestPostRerunTaskRequeuesVideo(t *testing.T) {
 	if _, err := database.Conn().Exec(`
 		INSERT INTO cameras (id, name, ss_camera_id, enabled) VALUES (1, '客厅摄像头', 1, 1);
 		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status, analyzed_frames, last_analyzed_offset)
-		VALUES (21, 1, 1, '/tmp/rerun.mp4', 'rerun.mp4', '2026-06-16T00:00:00Z', 60, 1, 'done', 60, 59);
+		VALUES (21, 1, 1, '/tmp/rerun.mp4', 'rerun.mp4', '2026-06-16T00:00:00Z', 0, 1, 'done', 60, 59);
 		INSERT INTO analysis_tasks (id, video_file_id, task_type, status, performance_json)
 		VALUES (31, 21, 'analyze', 'done', '{"frames":60}');
 		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, confidence)
-		VALUES (41, 21, 1, '2026-06-16T00:00:02Z', 2, 'face', 0.9);
+		VALUES
+		  (41, 21, 1, '2026-06-16T00:00:02Z', 2, 'face', 0.9),
+		  (42, 21, 1, '2026-06-16T00:00:05Z', 5, 'person', 0.8);
 		INSERT INTO identity_appearances (id, identity_type, person_id, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, detection_count)
 		VALUES (51, 'face', 1, 21, 1, '2026-06-16T00:00:02Z', '2026-06-16T00:00:03Z', 2, 3, 1);
 		INSERT INTO events (id, camera_id, event_type, severity, start_time, end_time, detection_ids, confidence)
 		VALUES (61, 1, 'fall', 'medium', '2026-06-16T00:00:02Z', '2026-06-16T00:00:03Z', '[41]', 0.8);
+		INSERT INTO events (id, camera_id, event_type, severity, start_time, end_time, detection_ids, confidence)
+		VALUES (62, 1, 'fall', 'medium', '2026-06-16T00:00:04Z', '2026-06-16T00:00:05Z', '[]', 0.7);
 		INSERT INTO summaries (id, date, camera_id, content) VALUES (71, '2026-06-16', 1, '{}')`); err != nil {
 		t.Fatal(err)
 	}

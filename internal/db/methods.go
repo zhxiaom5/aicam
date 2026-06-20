@@ -1735,10 +1735,12 @@ func (d *Database) EnsureAnalysisTask(videoFileID int, taskType string) (bool, e
 func rerunVideoFileTx(tx *sql.Tx, videoFileID int) (int, int, string, error) {
 	var cameraID int
 	var startTime string
+	var endTime string
+	var durationSec float64
 	if err := tx.QueryRow(`
-		SELECT vf.camera_id, COALESCE(vf.start_time, '')
+		SELECT vf.camera_id, COALESCE(vf.start_time, ''), COALESCE(vf.end_time, ''), COALESCE(vf.duration_sec, 0)
 		FROM video_files vf
-		WHERE vf.id = ?`, videoFileID).Scan(&cameraID, &startTime); err != nil {
+		WHERE vf.id = ?`, videoFileID).Scan(&cameraID, &startTime, &endTime, &durationSec); err != nil {
 		return 0, 0, "", err
 	}
 
@@ -1758,6 +1760,13 @@ func rerunVideoFileTx(tx *sql.Tx, videoFileID int) (int, int, string, error) {
 	if err := rows.Close(); err != nil {
 		return 0, 0, "", err
 	}
+	var maxDetectionTime string
+	if err := tx.QueryRow(
+		"SELECT COALESCE(MAX(timestamp), '') FROM detections WHERE video_file_id = ?",
+		videoFileID,
+	).Scan(&maxDetectionTime); err != nil {
+		return 0, 0, "", err
+	}
 
 	eventIDs, err := eventIDsReferencingDetections(tx, detectionIDs)
 	if err != nil {
@@ -1766,6 +1775,25 @@ func rerunVideoFileTx(tx *sql.Tx, videoFileID int) (int, int, string, error) {
 	for _, eventID := range eventIDs {
 		if _, err := tx.Exec("DELETE FROM events WHERE id = ?", eventID); err != nil {
 			return 0, 0, "", err
+		}
+	}
+	if startTime != "" {
+		eventEndTime := endTime
+		if eventEndTime == "" && durationSec > 0 {
+			if parsed, err := time.Parse(time.RFC3339, startTime); err == nil {
+				eventEndTime = parsed.Add(time.Duration(durationSec * float64(time.Second))).Format(time.RFC3339)
+			}
+		}
+		if eventEndTime == "" {
+			eventEndTime = maxDetectionTime
+		}
+		if eventEndTime != "" {
+			if _, err := tx.Exec(
+				"DELETE FROM events WHERE camera_id = ? AND start_time >= ? AND start_time <= ?",
+				cameraID, startTime, eventEndTime,
+			); err != nil {
+				return 0, 0, "", err
+			}
 		}
 	}
 
@@ -2649,6 +2677,22 @@ func (d *Database) UpdateVideoFileProgress(id int, offset float64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := d.conn.Exec("UPDATE video_files SET last_analyzed_offset = ? WHERE id = ?", offset, id)
+	return err
+}
+
+// CompleteVideoFileAnalysis marks a video as analyzed and records final progress.
+func (d *Database) CompleteVideoFileAnalysis(id int, analyzedFrames int, offset float64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec(
+		`UPDATE video_files
+		SET status = 'done',
+		    analyzed_frames = ?,
+		    last_analyzed_offset = ?,
+		    duration_sec = CASE WHEN COALESCE(duration_sec, 0) <= 0 THEN ? ELSE duration_sec END
+		WHERE id = ?`,
+		analyzedFrames, offset, offset, id,
+	)
 	return err
 }
 

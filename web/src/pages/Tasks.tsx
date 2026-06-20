@@ -35,13 +35,16 @@ type TaskItem = {
   startedAt?: string
   completedAt?: string
   performance?: any
+  videoCount?: number
+  taskCount?: number
+  aggregateDates?: string[]
 }
 
 type SelectedTaskMeta = {
   taskId: number
   cameraId: number
   cameraName: string
-  date: string
+  dates: string[]
 }
 
 export default function TasksPage() {
@@ -60,7 +63,7 @@ export default function TasksPage() {
   const [batchDialogMode, setBatchDialogMode] = useState<'rerun' | 'reaggregate' | ''>('')
   const [batchDialogDates, setBatchDialogDates] = useState<string[]>([])
   const [batchDialogError, setBatchDialogError] = useState('')
-  const pageSize = 10
+  const pageSize = 200
 
   useEffect(() => {
     void getCameras().then(setCameras).catch(() => setCameras([]))
@@ -77,8 +80,9 @@ export default function TasksPage() {
       if (!active) {
         return
       }
-      setTasks(Array.isArray(data.items) ? data.items : [])
-      setTotalTasks(Number(data.total || 0))
+      const grouped = groupTasksByCamera(Array.isArray(data.items) ? data.items : [])
+      setTasks(grouped)
+      setTotalTasks(grouped.length)
       setLoading(false)
     })()
     return () => {
@@ -96,7 +100,7 @@ export default function TasksPage() {
     [selectedItems],
   )
   const availableBatchDates = useMemo(() => {
-    const dates = Array.from(new Set(selectedItems.map((item) => item.date).filter(Boolean)))
+    const dates = Array.from(new Set(selectedItems.flatMap((item) => item.dates).filter(Boolean)))
     dates.sort()
     return dates
   }, [selectedItems])
@@ -108,26 +112,36 @@ export default function TasksPage() {
       items: [],
       total: 0,
     }))
-    const items = Array.isArray(data.items) ? data.items : []
+    const items = groupTasksByCamera(Array.isArray(data.items) ? data.items : [])
     setTasks(items)
-    setTotalTasks(Number(data.total || 0))
+    setTotalTasks(items.length)
     setLoading(false)
   }
 
-  async function handleRerun(taskId: number) {
-    setRerunningId(taskId)
+  async function handleRerun(task: TaskItem) {
+    setRerunningId(task.id)
     try {
-      await rerunTask(taskId)
+      const dates = task.aggregateDates?.length ? task.aggregateDates : [extractDate(task.videoStartTime)].filter(Boolean)
+      if (task.taskCount && task.taskCount > 1 && task.cameraId && dates.length > 0) {
+        await batchRerunTasks({ cameraIds: [task.cameraId], dates })
+      } else {
+        await rerunTask(task.id)
+      }
       await loadTasks()
     } finally {
       setRerunningId(null)
     }
   }
 
-  async function handleReaggregate(taskId: number) {
-    setReaggregatingId(taskId)
+  async function handleReaggregate(task: TaskItem) {
+    setReaggregatingId(task.id)
     try {
-      await reaggregateTask(taskId)
+      const dates = task.aggregateDates?.length ? task.aggregateDates : [extractDate(task.videoStartTime)].filter(Boolean)
+      if (task.taskCount && task.taskCount > 1 && task.cameraId && dates.length > 0) {
+        await batchReaggregateTasks({ cameraIds: [task.cameraId], dates })
+      } else {
+        await reaggregateTask(task.id)
+      }
       await loadTasks()
     } finally {
       setReaggregatingId(null)
@@ -293,7 +307,7 @@ export default function TasksPage() {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
-              <span>已勾选 {selectedItems.length} 条任务，归并为 {selectedCameraIDs.length} 个摄像头</span>
+              <span>已勾选 {selectedItems.length} 个摄像头，归并为 {selectedCameraIDs.length} 个摄像头</span>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <input
                   type="checkbox"
@@ -332,7 +346,9 @@ export default function TasksPage() {
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{task.cameraName || '未关联摄像头'}</div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{task.fileName || task.filePath || '未关联文件'}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {task.videoCount && task.videoCount > 1 ? `${task.videoCount} 个录像文件 · ${task.aggregateDates?.join('、') || '无日期'}` : (task.fileName || task.filePath || '未关联文件')}
+                    </div>
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -343,7 +359,7 @@ export default function TasksPage() {
                   <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{task.createdAt || '无创建时间'}</span>
                   <button
                     type="button"
-                    onClick={() => void handleRerun(task.id)}
+                    onClick={() => void handleRerun(task)}
                     disabled={rerunningId === task.id}
                     style={smallActionBtn}
                     title="清理该录像旧检测结果并重新创建分析任务"
@@ -353,7 +369,7 @@ export default function TasksPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleReaggregate(task.id)}
+                    onClick={() => void handleReaggregate(task)}
                     disabled={reaggregatingId === task.id}
                     style={smallActionBtn}
                     title="保留现有检测结果，按最新聚类参数重建身份与 appearance"
@@ -371,7 +387,7 @@ export default function TasksPage() {
               </div>
             ))}
             <div style={paginationStyle}>
-              <span>共 {totalTasks} 条，当前 {pageStart}-{pageEnd}</span>
+              <span>共 {totalTasks} 个摄像头，当前 {pageStart}-{pageEnd}</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <button style={pagerBtn} disabled={page <= 1 || loading} onClick={() => setPage((value) => Math.max(1, value - 1))}>
                   上一页
@@ -453,16 +469,53 @@ function toSelectedTaskMeta(task: TaskItem): SelectedTaskMeta | null {
   if (!task.cameraId) {
     return null
   }
-  const date = extractDate(task.videoStartTime)
-  if (!date) {
+  const dates = task.aggregateDates?.length ? task.aggregateDates : [extractDate(task.videoStartTime)].filter(Boolean)
+  if (dates.length === 0) {
     return null
   }
   return {
     taskId: task.id,
     cameraId: task.cameraId,
     cameraName: task.cameraName || `摄像头-${task.cameraId}`,
-    date,
+    dates,
   }
+}
+
+function groupTasksByCamera(items: TaskItem[]) {
+  const groups = new Map<number, TaskItem[]>()
+  for (const item of items) {
+    if (!item.cameraId || isSystemCameraName(item.cameraName)) {
+      continue
+    }
+    const group = groups.get(item.cameraId) || []
+    group.push(item)
+    groups.set(item.cameraId, group)
+  }
+  return Array.from(groups.values()).map(toCameraTaskGroup).sort((a, b) => {
+    const at = Date.parse(a.createdAt || a.videoStartTime || '') || 0
+    const bt = Date.parse(b.createdAt || b.videoStartTime || '') || 0
+    return bt - at
+  })
+}
+
+function toCameraTaskGroup(items: TaskItem[]): TaskItem {
+  const sorted = [...items].sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
+  const latest = { ...sorted[0] }
+  const dates = Array.from(new Set(items.map((item) => extractDate(item.videoStartTime)).filter(Boolean))).sort()
+  const statusRank: Record<string, number> = { processing: 4, pending: 3, error: 2, done: 1 }
+  const highestStatus = [...items].sort((a, b) => (statusRank[b.status] || 0) - (statusRank[a.status] || 0))[0]?.status || latest.status
+  return {
+    ...latest,
+    status: highestStatus,
+    fileName: latest.fileName,
+    videoCount: items.length,
+    taskCount: items.length,
+    aggregateDates: dates,
+  }
+}
+
+function isSystemCameraName(name?: string) {
+  return !name || name.startsWith('@') || name.startsWith('.')
 }
 
 function extractDate(value?: string) {

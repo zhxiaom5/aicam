@@ -249,6 +249,24 @@ func TestUpdateVideoFileProgress(t *testing.T) {
 	}
 }
 
+func TestCompleteVideoFileAnalysis(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	cam, _ := db.FindOrCreateCamera(1, "test-cam", "/tmp/root/test-cam")
+	vf := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/complete.mp4", FileName: "complete.mp4", Status: "processing"}
+	db.InsertVideoFile(vf)
+
+	if err := db.CompleteVideoFileAnalysis(vf.ID, 272, 271.5); err != nil {
+		t.Fatalf("CompleteVideoFileAnalysis: %v", err)
+	}
+
+	found, _ := db.FindVideoFileByPath("/tmp/complete.mp4")
+	if found.Status != "done" || found.AnalyzedFrames != 272 || found.LastAnalyzedOffset != 271.5 || found.DurationSec != 271.5 {
+		t.Fatalf("expected done/272/271.5/271.5, got %s/%d/%f/%f", found.Status, found.AnalyzedFrames, found.LastAnalyzedOffset, found.DurationSec)
+	}
+}
+
 func TestInsertDetection(t *testing.T) {
 	db := mustOpen(t)
 	defer db.Close()
