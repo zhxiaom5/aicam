@@ -108,6 +108,50 @@ func TestScanDiscoversCameras(t *testing.T) {
 	}
 }
 
+func TestScanCandidatesSkipSystemDirs(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "@eaDir", "20260618AM"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "正常-客厅摄像头2", "20260618AM"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	database, _ := db.Open(":memory:")
+	defer database.Close()
+
+	s := NewScanner(database, root, []string{".mp4"})
+	candidates, err := s.GetScanCandidates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates.VideoRoots) != 1 {
+		t.Fatalf("expected 1 root, got %d", len(candidates.VideoRoots))
+	}
+	if got := len(candidates.VideoRoots[0].Cameras); got != 1 {
+		t.Fatalf("expected only the real camera candidate, got %d: %+v", got, candidates.VideoRoots[0].Cameras)
+	}
+	if candidates.VideoRoots[0].Cameras[0].Name != "正常-客厅摄像头2" {
+		t.Fatalf("unexpected camera candidate: %+v", candidates.VideoRoots[0].Cameras[0])
+	}
+}
+
+func TestScanRequestDecodesSnakeCaseFilters(t *testing.T) {
+	var req ScanRequest
+	if err := json.Unmarshal([]byte(`{"root_ids":[1],"camera_ids":[6],"dates":["20260618AM"],"mode":"history"}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.RootIDs) != 1 || req.RootIDs[0] != 1 {
+		t.Fatalf("expected root_ids to decode, got %+v", req.RootIDs)
+	}
+	if len(req.CameraIDs) != 1 || req.CameraIDs[0] != 6 {
+		t.Fatalf("expected camera_ids to decode, got %+v", req.CameraIDs)
+	}
+	if len(req.Dates) != 1 || req.Dates[0] != "20260618AM" || req.Mode != "history" {
+		t.Fatalf("unexpected decoded request: %+v", req)
+	}
+}
+
 // TestScanIdempotent verifies scanning twice doesn't double-insert videos.
 func TestScanIdempotent(t *testing.T) {
 	root := t.TempDir()
@@ -129,6 +173,9 @@ func TestScanIdempotent(t *testing.T) {
 	}
 	if r2.NewVideos != 0 {
 		t.Errorf("second scan: expected 0 new videos, got %d", r2.NewVideos)
+	}
+	if r2.ExistingVideos != 1 || r2.TotalVideos != 1 {
+		t.Errorf("second scan: expected 1 existing/total video, got existing=%d total=%d", r2.ExistingVideos, r2.TotalVideos)
 	}
 }
 

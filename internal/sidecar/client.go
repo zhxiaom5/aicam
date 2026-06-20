@@ -169,16 +169,17 @@ func (c *Client) WaitReady(timeout time.Duration) error {
 
 // LifecycleManager manages the Python sidecar subprocess.
 type LifecycleManager struct {
-	cmd        *exec.Cmd
-	client     *Client
-	host       string
-	port       int
-	venvPath   string
-	pythonBin  string
-	maxRestart int
-	backendMode string
-	gpuDeviceID string
-	restartCh  chan struct{}
+	cmd            *exec.Cmd
+	client         *Client
+	host           string
+	port           int
+	venvPath       string
+	pythonBin      string
+	maxRestart     int
+	startupTimeout time.Duration
+	backendMode    string
+	gpuDeviceID    string
+	restartCh      chan struct{}
 }
 
 type LifecycleConfig struct {
@@ -197,25 +198,26 @@ func DefaultLifecycleConfig() LifecycleConfig {
 		Host:           "127.0.0.1",
 		Port:           9090,
 		VenvPath:       "pyserver/venv",
-			PythonBin:      "",
-			MaxRestart:     3,
-			StartupTimeout: 30 * time.Second,
-			BackendMode:    "auto",
-		}
+		PythonBin:      "",
+		MaxRestart:     3,
+		StartupTimeout: 30 * time.Second,
+		BackendMode:    "auto",
+	}
 }
 
 func NewLifecycleManager(cfg LifecycleConfig) *LifecycleManager {
 	client := NewClient(cfg.Host, cfg.Port)
 	return &LifecycleManager{
-		client:     client,
-		host:       cfg.Host,
-		port:       cfg.Port,
-		venvPath:   cfg.VenvPath,
-		pythonBin:  cfg.PythonBin,
-		maxRestart: cfg.MaxRestart,
-		backendMode: cfg.BackendMode,
-		gpuDeviceID: cfg.GPUDeviceID,
-		restartCh:  make(chan struct{}, 1),
+		client:         client,
+		host:           cfg.Host,
+		port:           cfg.Port,
+		venvPath:       cfg.VenvPath,
+		pythonBin:      cfg.PythonBin,
+		maxRestart:     cfg.MaxRestart,
+		startupTimeout: cfg.StartupTimeout,
+		backendMode:    cfg.BackendMode,
+		gpuDeviceID:    cfg.GPUDeviceID,
+		restartCh:      make(chan struct{}, 1),
 	}
 }
 
@@ -266,7 +268,11 @@ func (m *LifecycleManager) Start() error {
 	m.cmd = cmd
 
 	// Wait for ready
-	if err := m.client.WaitReady(30 * time.Second); err != nil {
+	startupTimeout := m.startupTimeout
+	if startupTimeout <= 0 {
+		startupTimeout = 30 * time.Second
+	}
+	if err := m.client.WaitReady(startupTimeout); err != nil {
 		m.Stop()
 		return fmt.Errorf("sidecar startup: %w", err)
 	}

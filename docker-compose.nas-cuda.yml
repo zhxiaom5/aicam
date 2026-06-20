@@ -1,0 +1,25 @@
+services:
+  aicam:
+    build:
+      context: .
+      dockerfile: Dockerfile.cuda
+      args:
+        CUDA_BASE_IMAGE: nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+    image: aicam:cuda
+    container_name: aicam
+    runtime: nvidia
+    environment:
+      AICAM_INFERENCE_BACKEND: cuda
+      AICAM_CUDA_DEVICE_ID: "0"
+      AICAM_CONFIG: /app/config/config.yaml
+      AICAM_MODEL_DIR: /app/models
+      AICAM_OFFLINE: "1"
+      NVIDIA_VISIBLE_DEVICES: "0"
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+    ports:
+      - "8080:8080"
+    volumes:
+      - /volume1/docker/aicam/config:/app/config
+      - /volume1/docker/aicam/data:/app/data
+      - /volume1/disk_for_cam:/videos:ro
+    restart: unless-stopped

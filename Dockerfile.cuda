@@ -1,0 +1,73 @@
+# syntax=docker/dockerfile:1
+
+ARG NODE_BASE_IMAGE=node:20-alpine
+ARG GO_BASE_IMAGE=golang:1.26.2-alpine
+ARG CUDA_BASE_IMAGE=nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+# Stage 1: Frontend build
+FROM ${NODE_BASE_IMAGE} AS frontend
+WORKDIR /app/web
+COPY web/package*.json ./
+RUN npm ci --silent
+COPY web/ .
+RUN npm run build
+
+# Stage 2: Go build
+FROM ${GO_BASE_IMAGE} AS gobuild
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=frontend /app/web/dist ./web/dist
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o aicam .
+
+# Stage 3: CUDA runtime for DSM/NVIDIA deployments.
+# Override CUDA_BASE_IMAGE if NVIDIA changes tag availability.
+FROM ${CUDA_BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    AICAM_INFERENCE_BACKEND=cuda \
+    AICAM_CUDA_DEVICE_ID=0 \
+    AICAM_CONFIG=/app/config/config.yaml \
+    AICAM_MODEL_DIR=/app/models \
+    AICAM_OFFLINE=1 \
+    NVIDIA_VISIBLE_DEVICES=0 \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        ffmpeg \
+        libgomp1 \
+        python3 \
+        python3-pip \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyserver/requirements.cuda.txt ./pyserver/requirements.cuda.txt
+RUN python3 -m pip install --upgrade pip \
+    && python3 -m pip install -r pyserver/requirements.cuda.txt
+
+COPY models/ ./models/
+RUN test -s /app/models/yolov8n.onnx \
+    && test -s /app/models/yolov8n-pose.onnx \
+    && test -s /app/models/det_500m.onnx \
+    && test -s /app/models/w600k_mbf.onnx \
+    && test -s /app/models/osnet_x0_25_msmt17.onnx
+
+COPY --from=gobuild /app/aicam ./aicam
+COPY pyserver/ ./pyserver/
+COPY scripts/check_cuda_runtime.py ./scripts/check_cuda_runtime.py
+COPY scripts/docker-entrypoint.sh ./scripts/docker-entrypoint.sh
+COPY deploy/nas-cuda/config.yaml ./config.defaults/nas-cuda.yaml
+
+RUN chmod +x ./scripts/check_cuda_runtime.py ./scripts/docker-entrypoint.sh \
+    && mkdir -p /app/config /app/data/db /app/data/thumbnails /app/data/snapshots
+
+EXPOSE 8080
+ENTRYPOINT ["./scripts/docker-entrypoint.sh"]
+CMD ["./aicam"]

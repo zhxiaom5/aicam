@@ -687,7 +687,8 @@ export default function SettingsPage() {
             </div>
             {rescanResult && (
               <div style={infoBox}>
-                发现 {rescanResult.camerasFound || 0} 个摄像头，新增 {rescanResult.newVideos || 0} 个录像文件。
+                发现 {rescanResult.camerasFound || 0} 个摄像头，命中 {rescanResult.totalVideos || 0} 个录像文件；
+                新增 {rescanResult.newVideos || 0} 个，已存在 {rescanResult.existingVideos || 0} 个，入队 {rescanResult.queuedTasks || 0} 个。
               </div>
             )}
           </Panel>

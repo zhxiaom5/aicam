@@ -248,6 +248,11 @@ v1 支持以下 6 类危险场景：
 - 分析任务支持断点续传：重启后从上次中断位置继续
 - Mac M5 版本采用 GPU-only 推理：四个主模型的人体/姿态/人脸检测/人脸识别主体推理均必须运行在 CoreML / Metal 路径；Metal/CoreML 不可用时拒绝分析任务，并在 Web 中展示明确错误
 - 推理后端必须支持全局统一配置：自动检测、Mac GPU(CoreML/Metal)、NVIDIA GPU(CUDA)。人脸检测、人形检测和危险动作检测共用该全局配置；自动检测在 Apple Silicon 上选择 CoreML，在 NVIDIA 多卡环境中选择总显存最大的可用显卡。
+- DSM 7.2.1 + NVIDIA 版本必须提供 CUDA 专用 Docker 镜像，目标宿主环境为 Docker 24 + `nvidia-container-runtime` + GTX 1660 SUPER；容器内主推理路径必须使用 `CUDAExecutionProvider`，不得把主模型 session 回退为 CPU。
+- NAS CUDA Docker 镜像必须内置 AiCam 标准 ONNX 模型（YOLOv8n、YOLOv8n-pose、SCRFD、ArcFace、OSNet ReID），部署时默认不要求额外挂载模型目录；若用户显式挂载 `/app/models`，该目录视为高级覆盖配置，必须由用户保证模型完整。
+- NAS CUDA Docker 镜像必须支持完全离线运行：镜像内包含 Python 运行时依赖、ffmpeg、CUDA/cuDNN runtime、Go 后端、前端静态资源和标准模型；容器运行时不得尝试下载模型或 pip 依赖。
+- NAS CUDA Docker 部署必须不依赖 Synology Surveillance Video Extension；Surveillance Station 只负责录像落盘，AiCam 通过只读挂载录像目录扫描和分析。
+- NAS CUDA Docker 镜像必须提供启动前自检能力，至少验证 `nvidia-smi`、ONNX Runtime 可见 `CUDAExecutionProvider`、最小 ONNX session 首 provider 为 CUDA；自检失败时给出明确错误。
 - GPU-only 的约束仅针对主推理路径；允许少量 ONNX Runtime 图内 shape/control 辅助节点或轻量后处理在 CPU 执行，但不得将整个模型 session 回退为 CPU 执行
 - 人脸检测、人形检测和危险动作检测必须具备任务级性能打点，至少覆盖抽帧读取、sidecar 主检测、人脸识别、人形识别、裁剪、缩略图写入、数据库写入、危险规则判定、聚类重建和总耗时
 - 任务管理页必须展示最近一次分析的性能摘要，包括总耗时、处理速度、检测数量和最慢阶段；旧任务没有性能数据时展示真实空状态
@@ -282,6 +287,7 @@ v1 支持以下 6 类危险场景：
 - 数据目录结构：`@TimeLapse/摄像头名/YYYYMMDDAM|YYYYMMDDPP/*.mp4`
 - 支持多摄像头独立配置
 - 支持 Mac M5 Metal GPU 加速
+- 支持 DSM 7.2.1 上通过 Docker NVIDIA runtime 使用 GTX 1660 SUPER 进行 CUDA 推理加速；若 runtime 不可用，必须阻塞分析并展示错误，而不是静默 CPU 降级。
 
 ## 5. v1 明确不做 (Non-Goals)
 
@@ -293,8 +299,8 @@ v1 支持以下 6 类危险场景：
 - 不做复杂动作语义理解（如"打架"、"偷窃"）
 - 不做移动端 App
 - 不做跨 NAS 分布式分析
-- 不做 Docker 容器化部署（v1 直接运行二进制）
-- 不做 NVIDIA GPU / CUDA 支持（v1 在 Mac M5 上开发，后续移植 NAS）
+- 不做多节点 GPU 调度；v1 仅支持单容器使用单张 NVIDIA 显卡
+- 不在镜像内内置个人录像、数据库、token 或私有模型缓存；允许内置公开标准 ONNX 模型以降低部署复杂度
 
 ## 6. 成功指标
 
@@ -304,7 +310,7 @@ v1 支持以下 6 类危险场景：
 | 儿童危险动作召回率 | > 80% |
 | 危险动作误报率 | < 20% |
 | 每日摘要生成时间 | < 30 分钟 (4 路摄像头) |
-| 系统部署时间 | < 15 分钟（仅需安装 Python + Go） |
+| 系统部署时间 | < 15 分钟（NAS CUDA 场景仅需准备 Docker 配置/数据目录与 compose） |
 
 ## 7. 术语表
 
@@ -317,6 +323,7 @@ v1 支持以下 6 类危险场景：
 | 置信度 | 模型对识别结果的确定性评分 (0-1) |
 | Python sidecar | 与 Go 主进程协同运行的 Python 推理服务进程，负责调用 ML 模型 |
 | CoreML / Metal | Apple 的硬件加速推理框架，Mac M5 上替代 NVIDIA CUDA |
+| CUDAExecutionProvider | ONNX Runtime 在 NVIDIA GPU 上使用 CUDA/cuDNN 执行主推理图的 provider |
 
 ## 8. 版本规划
 

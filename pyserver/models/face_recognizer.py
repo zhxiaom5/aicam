@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import cv2
 
-from .runtime import build_model_status, provider_options, selected_backend
+from .runtime import build_model_status, provider_options, resolve_model_path, selected_backend
 
 MODEL_FILENAME = "w600k_mbf.onnx"
 BUFFALO_ZIP = "buffalo_sc.zip"
@@ -31,13 +31,15 @@ class FaceRecognizer:
         self._supports_batch = None
 
     def _model_path(self) -> Path:
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
-        return self._cache_dir / MODEL_FILENAME
+        return resolve_model_path(MODEL_FILENAME)
 
     def _download(self):
         model_path = self._model_path()
         if model_path.exists():
             return
+        if os.environ.get("AICAM_OFFLINE", "").strip().lower() in {"1", "true", "yes"}:
+            raise FileNotFoundError(f"missing model: {model_path}; AICAM_OFFLINE=1 disables runtime downloads")
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
         zip_path = self._cache_dir / BUFFALO_ZIP
         print(f"[face_recognizer] downloading {BUFFALO_URL} ...")
         urllib.request.urlretrieve(BUFFALO_URL, str(zip_path))

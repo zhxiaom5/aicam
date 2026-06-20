@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientStatus(t *testing.T) {
@@ -187,5 +188,14 @@ func TestLifecycleCommandIncludesInferenceEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(env, "AICAM_CUDA_DEVICE_ID=1") {
 		t.Fatalf("expected CUDA device env, got %s", env)
+	}
+}
+
+func TestLifecycleManagerKeepsConfiguredStartupTimeout(t *testing.T) {
+	cfg := DefaultLifecycleConfig()
+	cfg.StartupTimeout = 2 * time.Minute
+	m := NewLifecycleManager(cfg)
+	if m.startupTimeout != 2*time.Minute {
+		t.Fatalf("expected startup timeout to be preserved, got %v", m.startupTimeout)
 	}
 }

@@ -1,0 +1,11 @@
+.git
+.DS_Store
+data
+pyserver/venv
+web/node_modules
+web/dist
+*.pt
+*.pth
+*.log
+*.tmp
+aicam

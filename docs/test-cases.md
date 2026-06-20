@@ -328,6 +328,95 @@
 - **期望结果**: CUDA 状态通过门禁；CPU/unavailable 仍被拒绝
 - **覆盖风险**: 新增 NVIDIA 后端后仍被旧 CoreML-only 规则误拦截
 
+## TC-NAS-CUDA-001: DSM 7.2.1 CUDA 宿主环境只读检测 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 部署 / 集成测试
+- **前置条件**: DSM 7.2.1 NAS 已安装 Container Manager 与 NVIDIA Runtime Library
+- **步骤**:
+  1. 只读执行 `uname -a`、`cat /etc.defaults/VERSION`
+  2. 执行 `nvidia-smi`
+  3. 执行 `docker info` 并检查 runtime
+  4. 检查 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`
+- **期望结果**: DSM 为 7.2.1；GPU 为 GTX 1660 SUPER；驱动支持 CUDA 12.4；Docker runtime 包含 `nvidia`
+- **覆盖风险**: 在不满足 CUDA Docker 条件的 NAS 上误部署，导致 sidecar 静默 CPU 回退
+
+## TC-NAS-CUDA-002: CUDA 镜像内 ONNX Runtime 自检 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 部署 / 推理测试
+- **前置条件**: 已构建 `aicam:cuda` 镜像，容器以 `runtime: nvidia` 启动
+- **步骤**:
+  1. 在容器内运行 `python3 scripts/check_cuda_runtime.py`
+  2. 检查 `nvidia-smi`
+  3. 检查 `onnxruntime.get_available_providers()`
+  4. 创建最小 ONNX session
+- **期望结果**: 可见 `CUDAExecutionProvider`；最小 session 首 provider 为 `CUDAExecutionProvider`；自检 exit code 为 0
+- **覆盖风险**: `onnxruntime-gpu` 与 CUDA/cuDNN 版本不匹配，provider 可见但 session 创建时落回 CPU
+
+## TC-NAS-CUDA-003: AiCam sidecar 使用 CUDA 模式启动 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 集成测试
+- **前置条件**: `docker-compose.nas-cuda.yml` 设置 `AICAM_INFERENCE_BACKEND=cuda`、`AICAM_CUDA_DEVICE_ID=0`
+- **步骤**:
+  1. 启动容器
+  2. 调用 `/api/system/inference-status`
+  3. 检查每个模型状态
+- **期望结果**: `ready=true`、`gpu=true`、`mode=cuda`；`person_detector`、`pose_estimator`、`face_detector`、`face_recognizer`、`body_recognizer` 首 provider 均为 `CUDAExecutionProvider`
+- **覆盖风险**: Go 已传 CUDA 环境变量，但 Python sidecar 仍选择 auto/coreml/unavailable
+
+## TC-NAS-CUDA-003B: 容器首次启动生成 NAS 默认配置 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 部署 / 集成测试
+- **前置条件**: `/volume1/docker/aicam/config/config.yaml` 不存在，容器挂载 `/volume1/docker/aicam/config:/app/config`
+- **步骤**:
+  1. 使用 `docker-compose.nas-cuda.yml` 或等价 `docker run` 启动容器
+  2. 检查 `/app/config/config.yaml`
+  3. 访问 `http://NAS_IP:8080`
+  4. 调用 `/api/system/inference-status`
+- **期望结果**: 容器自动生成配置；Web 监听 `0.0.0.0:8080`；录像根目录为 `/videos`；sidecar 使用 `python3` 与 CUDA；宿主机端口映射可访问
+- **覆盖风险**: 默认配置绑定容器内 `127.0.0.1` 或 sidecar 指向不存在的 `pyserver/venv`，导致容器启动后外部不可访问或推理不可用
+
+## TC-NAS-CUDA-003C: CUDA 镜像内置标准模型 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 部署 / 推理测试
+- **前置条件**: 构建前已执行 `scripts/prepare_docker_models.sh`，已构建 `aicam:cuda` 镜像
+- **步骤**:
+  1. 运行 `docker run --rm --runtime nvidia aicam:cuda ls -lh /app/models`
+  2. 检查 `/app/models` 中的 `yolov8n.onnx`、`yolov8n-pose.onnx`、`det_500m.onnx`、`w600k_mbf.onnx`、`osnet_x0_25_msmt17.onnx`
+  3. 不挂载 `/app/models` 启动容器
+  4. 调用 `/api/system/inference-status`
+- **期望结果**: 容器内模型文件完整；未挂载宿主模型目录时 sidecar 能从 `/app/models` 加载模型；模型 provider 首项为 `CUDAExecutionProvider`
+- **覆盖风险**: 旧部署方式挂载空模型目录导致镜像内模型被遮蔽，或容器启动时尝试外网下载模型失败
+
+## TC-NAS-CUDA-003D: 离线 NAS 通过镜像包一键运行 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 部署 / E2E 测试
+- **前置条件**: 已在联网构建机执行 `scripts/export_cuda_image.sh` 生成 `aicam-cuda.tar.gz`；目标 NAS 无公网访问但有 Docker NVIDIA runtime
+- **步骤**:
+  1. 在 NAS 上执行 `docker load -i aicam-cuda.tar.gz`
+  2. 不挂载 `/app/models`，使用 README 中的 `docker run` 命令启动容器
+  3. 临时阻断容器公网访问或在无公网环境中启动
+  4. 调用 `/api/system/inference-status`
+- **期望结果**: 容器无需 `apt`、`pip`、模型下载即可启动；`ready=true`、`gpu=true`、`mode=cuda`；缺模型时返回明确缺失文件错误而不是尝试联网下载
+- **覆盖风险**: 部署环境完全离线时容器因模型、Python 包或系统依赖缺失无法启动
+
+## TC-NAS-CUDA-004: 只读挂载 Surveillance Station 录像目录 [ ]
+
+- **关联**: FEAT-009, FEAT-012
+- **层级**: 部署 / E2E 测试
+- **前置条件**: 宿主机存在 `/volume1/disk_for_cam`，容器挂载为 `/videos:ro`
+- **步骤**:
+  1. 在设置页添加 `/videos`
+  2. 执行路径校验
+  3. 扫描识别摄像头
+- **期望结果**: 后端识别真实摄像头目录；容器无法写入 `/videos`；录像扫描不依赖 Surveillance Video Extension
+- **覆盖风险**: 容器误写录像目录或把 Synology 扩展当作 AiCam 分析依赖
+
 ## TC-FACE-017: SCRFD 预处理、CoreML 输出与坐标解码正确 [ ]
 
 - **关联**: FEAT-001
@@ -967,12 +1056,12 @@
 
 - **关联**: FEAT-012
 - **层级**: 集成测试
-- **前置条件**: 两个临时录像根目录，各自含摄像头目录和 `YYYYMMDDAM/PP` 录像目录
+- **前置条件**: 两个临时录像根目录，各自含摄像头目录、`YYYYMMDDAM/PP` 录像目录和 `@eaDir` 等系统目录
 - **步骤**:
   1. 保存两个 `video_roots`
   2. GET /api/system/scan-candidates
-- **期望结果**: 返回每个根目录下的摄像头列表和可补扫描日期列表
-- **覆盖风险**: 多目录摄像头发现、日期目录识别
+- **期望结果**: 返回每个根目录下的真实摄像头列表和可补扫描日期列表，`@eaDir`、`@SSRECMETA`、隐藏目录不作为摄像头返回
+- **覆盖风险**: 多目录摄像头发现、日期目录识别、NAS 系统目录误识别为摄像头
 
 ## TC-052: 按目录/摄像头/日期执行补扫描 [ ]
 
@@ -982,8 +1071,9 @@
 - **步骤**:
   1. POST /api/system/rescan，body 带 `root_ids`、`camera_ids`、`dates`、`mode=history`
   2. 查询 cameras、video_files、analysis_tasks
-- **期望结果**: 仅目标目录/摄像头/日期的录像被入库并创建分析任务
-- **覆盖风险**: 补扫描过滤错误、重复扫描、跨目录串数据
+  3. 对同一目录/摄像头/日期再次执行补扫描
+- **期望结果**: 仅目标目录/摄像头/日期的录像被入库并创建分析任务；重复补扫描不重复入库，返回 `total_videos`、`existing_videos`、`new_videos` 和 `queued_tasks`，前端展示命中/新增/已存在/入队数量而不是只显示新增 0
+- **覆盖风险**: 补扫描过滤错误、重复扫描、跨目录串数据、重复补扫时 UI 误把“新增 0”展示为“扫描 0”
 
 ## TC-053: 实时目录监听入库 [ ]
 

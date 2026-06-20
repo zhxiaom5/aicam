@@ -22,28 +22,32 @@ type Scanner struct {
 }
 
 type ScanRequest struct {
-	RootIDs   []int
-	CameraIDs []int
-	Dates     []string
-	Mode      string
+	RootIDs   []int    `json:"root_ids"`
+	CameraIDs []int    `json:"camera_ids"`
+	Dates     []string `json:"dates"`
+	Mode      string   `json:"mode"`
 }
 
 type ScanResult struct {
-	CamerasFound int              `json:"cameras_found"`
-	NewVideos    int              `json:"new_videos"`
-	TotalVideos  int              `json:"total_videos"`
-	Errors       []string         `json:"errors"`
-	Roots        []RootScanResult `json:"roots"`
+	CamerasFound   int              `json:"cameras_found"`
+	NewVideos      int              `json:"new_videos"`
+	ExistingVideos int              `json:"existing_videos"`
+	TotalVideos    int              `json:"total_videos"`
+	QueuedTasks    int              `json:"queued_tasks"`
+	Errors         []string         `json:"errors"`
+	Roots          []RootScanResult `json:"roots"`
 }
 
 type RootScanResult struct {
-	RootID       int      `json:"root_id"`
-	RootName     string   `json:"root_name"`
-	RootPath     string   `json:"root_path"`
-	CamerasFound int      `json:"cameras_found"`
-	NewVideos    int      `json:"new_videos"`
-	TotalVideos  int      `json:"total_videos"`
-	Errors       []string `json:"errors"`
+	RootID         int      `json:"root_id"`
+	RootName       string   `json:"root_name"`
+	RootPath       string   `json:"root_path"`
+	CamerasFound   int      `json:"cameras_found"`
+	NewVideos      int      `json:"new_videos"`
+	ExistingVideos int      `json:"existing_videos"`
+	TotalVideos    int      `json:"total_videos"`
+	QueuedTasks    int      `json:"queued_tasks"`
+	Errors         []string `json:"errors"`
 }
 
 type ScanCandidates struct {
@@ -105,7 +109,9 @@ func (s *Scanner) ScanWithRequest(req ScanRequest) *ScanResult {
 		rootRes := s.scanRoot(root, cameraSet, dateSet, req.Mode)
 		res.CamerasFound += rootRes.CamerasFound
 		res.NewVideos += rootRes.NewVideos
+		res.ExistingVideos += rootRes.ExistingVideos
 		res.TotalVideos += rootRes.TotalVideos
+		res.QueuedTasks += rootRes.QueuedTasks
 		res.Errors = append(res.Errors, rootRes.Errors...)
 		res.Roots = append(res.Roots, rootRes)
 
@@ -136,7 +142,7 @@ func (s *Scanner) GetScanCandidates() (*ScanCandidates, error) {
 				continue
 			}
 			name := entry.Name()
-			if name == "@SSRECMETA" || strings.HasPrefix(name, ".") {
+			if shouldSkipSystemDir(name) {
 				continue
 			}
 			camPath := filepath.Join(root.Path, name)
@@ -180,7 +186,7 @@ func (s *Scanner) scanRoot(root db.VideoRoot, cameraSet map[int]bool, dateSet ma
 			continue
 		}
 		name := entry.Name()
-		if name == "@SSRECMETA" || strings.HasPrefix(name, ".") {
+		if shouldSkipSystemDir(name) {
 			continue
 		}
 
@@ -236,6 +242,7 @@ func (s *Scanner) scanRoot(root db.VideoRoot, cameraSet map[int]bool, dateSet ma
 				}
 				existing, _ := s.db.FindVideoFileByPath(filePath)
 				if existing != nil {
+					rootRes.ExistingVideos++
 					rootRes.TotalVideos++
 					if existing.CameraID != cam.ID || existing.RootID != root.ID {
 						if err := s.db.ReassignCameraReferences(existing.CameraID, cam.ID, root.ID); err != nil {
@@ -250,8 +257,10 @@ func (s *Scanner) scanRoot(root db.VideoRoot, cameraSet map[int]bool, dateSet ma
 							rootRes.Errors = append(rootRes.Errors, fmt.Sprintf("reset video %s: %v", f.Name(), err))
 							continue
 						}
-						if _, err := s.db.EnsureAnalysisTask(existing.ID, "analyze"); err != nil {
+						if created, err := s.db.EnsureAnalysisTask(existing.ID, "analyze"); err != nil {
 							rootRes.Errors = append(rootRes.Errors, fmt.Sprintf("ensure task %s: %v", f.Name(), err))
+						} else if created {
+							rootRes.QueuedTasks++
 						}
 					}
 					continue
@@ -271,6 +280,8 @@ func (s *Scanner) scanRoot(root db.VideoRoot, cameraSet map[int]bool, dateSet ma
 				}
 				if err := s.db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
 					log.Printf("create task for video %d: %v", vf.ID, err)
+				} else {
+					rootRes.QueuedTasks++
 				}
 				rootRes.NewVideos++
 				rootRes.TotalVideos++
@@ -382,4 +393,8 @@ func stringSet(items []string) map[string]bool {
 		out[item] = true
 	}
 	return out
+}
+
+func shouldSkipSystemDir(name string) bool {
+	return name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@")
 }

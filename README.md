@@ -36,11 +36,50 @@ go build -o aicam .
 
 服务默认监听 `127.0.0.1:8080`，React 构建产物通过 Go `embed` 嵌入二进制。前端开发模式仍可使用 `cd web && npm run dev`。
 
+## DSM 7.2.1 + NVIDIA Docker
+
+目标 NAS 环境：DSM 7.2.1、Docker/Container Manager、`nvidia-container-runtime`、GTX 1660 SUPER。CUDA 版本使用专用文件：
+
+```bash
+# 构建 CUDA 镜像
+./scripts/prepare_docker_models.sh
+docker compose -f docker-compose.nas-cuda.yml build
+
+# 验证容器内 CUDA / ONNX Runtime
+docker compose -f docker-compose.nas-cuda.yml run --rm aicam python3 scripts/check_cuda_runtime.py
+
+# 启动服务
+docker compose -f docker-compose.nas-cuda.yml up -d
+
+# 导出离线部署包
+./scripts/export_cuda_image.sh
+```
+
+CUDA 镜像默认把标准 ONNX 模型、Python 依赖、ffmpeg、CUDA/cuDNN runtime、前端和 Go 服务打包进镜像，运行时设置 `AICAM_OFFLINE=1`，不需要容器访问公网，也不需要宿主机安装 Python、ffmpeg 或模型文件。`scripts/prepare_docker_models.sh` 会从本机模型缓存准备 Docker build context；模型文件不提交到 Git。离线 NAS 上只需要先 `docker load -i aicam-cuda.tar.gz`，再执行下面的启动命令。
+
+如果不用 compose，也可以一行启动已经构建好的镜像：
+
+```bash
+docker run -d --name aicam --restart unless-stopped --runtime nvidia -p 8080:8080 -e AICAM_INFERENCE_BACKEND=cuda -e AICAM_CUDA_DEVICE_ID=0 -e AICAM_CONFIG=/app/config/config.yaml -e AICAM_MODEL_DIR=/app/models -e AICAM_OFFLINE=1 -e NVIDIA_VISIBLE_DEVICES=0 -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,video -v /volume1/docker/aicam/config:/app/config -v /volume1/docker/aicam/data:/app/data -v /volume1/disk_for_cam:/videos:ro aicam:cuda
+```
+
+默认挂载：
+
+```text
+/volume1/docker/aicam/config -> /app/config
+/volume1/docker/aicam/data   -> /app/data
+/volume1/disk_for_cam        -> /videos:ro
+```
+
+首次启动时如果 `/volume1/docker/aicam/config/config.yaml` 不存在，容器会自动生成 NAS CUDA 默认配置：Web 监听 `0.0.0.0:8080`，录像目录为 `/videos`，推理后端为 CUDA。
+
+CUDA 部署成功后，`/api/system/inference-status` 应显示 `mode=cuda`、`gpu=true`，模型 provider 首项为 `CUDAExecutionProvider`。
+
 ## 技术栈
 
 - 后端：Go（`net/http` + chi router）
 - 前端：React + Vite，构建产物嵌入 Go binary
-- 推理：Python sidecar + onnxruntime-silicon/CoreML + ultralytics/ONNX 模型
+- 推理：Python sidecar + onnxruntime-silicon/CoreML 或 onnxruntime-gpu/CUDA + ONNX 模型
 - 数据库：SQLite（WAL 模式，`modernc.org/sqlite`）
 - 视频解码：ffmpeg + VideoToolbox
 

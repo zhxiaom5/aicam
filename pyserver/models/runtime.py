@@ -14,13 +14,16 @@ def ensure_cache_dir() -> Path:
 
 
 def resolve_model_path(model_name: str) -> Path:
+    model_dir = os.environ.get("AICAM_MODEL_DIR", "").strip()
     candidates = [
+        Path(model_dir) / model_name if model_dir else None,
+        Path("/app/models") / model_name,
         ensure_cache_dir() / model_name,
         Path.cwd() / model_name,
         Path(__file__).resolve().parents[2] / model_name,
     ]
     for candidate in candidates:
-        if candidate.exists():
+        if candidate is not None and candidate.exists():
             return candidate
     return ensure_cache_dir() / model_name
 

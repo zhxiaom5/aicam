@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from pyserver.models.detector import PersonDetector
@@ -6,7 +8,7 @@ from pyserver.models.body_recognizer import BodyRecognizer
 from pyserver.models.face_detector import FaceDetector
 from pyserver.models.face_recognizer import FaceRecognizer
 from pyserver.models.pose_estimator import PoseEstimator
-from pyserver.models.runtime import build_model_status, is_gpu_primary_provider, normalize_backend
+from pyserver.models.runtime import build_model_status, is_gpu_primary_provider, normalize_backend, resolve_model_path
 
 
 class RuntimePolicyTests(unittest.TestCase):
@@ -22,6 +24,13 @@ class RuntimePolicyTests(unittest.TestCase):
     def test_normalize_backend_maps_public_modes(self):
         self.assertEqual(normalize_backend("mac_coreml"), "coreml")
         self.assertEqual(normalize_backend("nvidia_cuda"), "cuda")
+
+    def test_resolve_model_path_prefers_configured_model_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "det_500m.onnx"
+            model_path.write_bytes(b"model")
+            with patch.dict("os.environ", {"AICAM_MODEL_DIR": tmp}):
+                self.assertEqual(resolve_model_path("det_500m.onnx"), model_path)
 
     def test_build_model_status_reports_coreml_ready(self):
         status = build_model_status(
@@ -64,6 +73,16 @@ class DetectorDefaultsTests(unittest.TestCase):
         self.assertTrue(status["gpu"])
         self.assertEqual(status["mode"], "coreml")
 
+    def test_face_detector_offline_mode_does_not_download_missing_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            detector = FaceDetector()
+            with patch("pyserver.models.runtime.CACHE_DIR", Path(tmp) / "cache"):
+                with patch.dict("os.environ", {"AICAM_MODEL_DIR": tmp, "AICAM_OFFLINE": "1"}):
+                    with patch("urllib.request.urlretrieve") as urlretrieve:
+                        with self.assertRaises(FileNotFoundError):
+                            detector._download()
+        urlretrieve.assert_not_called()
+
     def test_face_recognizer_status_accepts_coreml_plus_cpu(self):
         recognizer = FaceRecognizer()
         recognizer._session = object()
@@ -73,6 +92,16 @@ class DetectorDefaultsTests(unittest.TestCase):
         self.assertTrue(status["ready"])
         self.assertTrue(status["gpu"])
         self.assertEqual(status["mode"], "coreml")
+
+    def test_face_recognizer_offline_mode_does_not_download_missing_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recognizer = FaceRecognizer()
+            with patch("pyserver.models.runtime.CACHE_DIR", Path(tmp) / "cache"):
+                with patch.dict("os.environ", {"AICAM_MODEL_DIR": tmp, "AICAM_OFFLINE": "1"}):
+                    with patch("urllib.request.urlretrieve") as urlretrieve:
+                        with self.assertRaises(FileNotFoundError):
+                            recognizer._download()
+        urlretrieve.assert_not_called()
 
     def test_body_recognizer_status_accepts_coreml_plus_cpu(self):
         recognizer = BodyRecognizer()

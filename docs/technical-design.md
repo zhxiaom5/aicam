@@ -1084,7 +1084,7 @@ go build -o aicam .
 cd web && npm run dev
 ```
 
-### 9.2 Docker 部署（后续版本）
+### 9.2 Docker 部署（通用 / CPU 开发镜像）
 
 ```yaml
 version: '3.8'
@@ -1099,7 +1099,108 @@ services:
       - /Users/ted/mnt/disk_for_cam/@TimeLapse:/surveillance:ro
 ```
 
-### 9.3 手动触发扫描
+### 9.3 DSM 7.2.1 + NVIDIA CUDA Docker 部署
+
+目标宿主环境为 DSM 7.2.1、Container Manager / Docker 24、`nvidia-container-runtime`、NVIDIA GTX 1660 SUPER、驱动 550.x、CUDA capability 12.4。AiCam 在该环境中使用 CUDA 专用镜像运行，Surveillance Station 只负责录像落盘；AiCam 通过只读挂载录像目录扫描，不依赖 Surveillance Video Extension。
+
+#### 镜像分层
+
+```text
+frontend stage: node:20-alpine
+  - npm ci
+  - npm run build
+
+gobuild stage: golang:1.26.2-alpine
+  - go mod download
+  - embed web/dist
+  - CGO_ENABLED=0 go build -o aicam .
+
+runtime stage: nvidia/cuda:12.4.x-cudnn-runtime-ubuntu22.04
+  - python3 / pip / ffmpeg
+  - pyserver/requirements.cuda.txt
+  - onnxruntime-gpu + CUDAExecutionProvider
+  - /app/models 内置标准 ONNX 模型
+  - AICAM_OFFLINE=1，运行时禁止模型下载
+  - scripts/check_cuda_runtime.py
+  - deploy/nas-cuda/config.yaml 作为首次启动默认配置
+```
+
+CUDA 镜像不内置个人数据、录像、数据库或 token。标准公开 ONNX 模型在构建时复制到 `/app/models`，Python wheel、ffmpeg、CUDA/cuDNN runtime、Go 后端和前端构建产物均在镜像构建阶段固化，运行时不需要公网、pip、apt 或模型下载。数据库、缩略图和录像目录仍通过 volume 挂载：
+
+```text
+/volume1/docker/aicam/config      -> /app/config
+/volume1/docker/aicam/data        -> /app/data
+/volume1/disk_for_cam             -> /videos:ro
+```
+
+如果需要替换模型，可手工挂载 `/volume1/docker/aicam/models -> /app/models` 覆盖镜像内置模型；该模式会遮蔽镜像内模型，目录必须包含完整模型集合：`yolov8n.onnx`、`yolov8n-pose.onnx`、`det_500m.onnx`、`w600k_mbf.onnx`、`osnet_x0_25_msmt17.onnx`。
+
+容器入口脚本读取 `AICAM_CONFIG`，默认值为 `/app/config/config.yaml`。如果该文件不存在，入口脚本会从 `/app/config.defaults/nas-cuda.yaml` 初始化一份配置。默认配置必须满足：
+
+- `web.host=0.0.0.0`，确保 Docker 端口映射可访问。
+- `surveillance.video_root=/videos`，对应只读录像挂载。
+- `sidecar.python_bin=python3`，使用镜像内已安装依赖的系统 Python。
+- `sidecar.backend_mode=cuda`、`sidecar.gpu_device_id=0`。
+- `storage.*` 均指向 `/app/data` 下的持久化挂载。
+
+#### Docker runtime
+
+优先使用 DSM 7.2.1 上的 Docker NVIDIA runtime：
+
+```yaml
+runtime: nvidia
+environment:
+  AICAM_INFERENCE_BACKEND: cuda
+  AICAM_CUDA_DEVICE_ID: "0"
+  AICAM_OFFLINE: "1"
+  NVIDIA_VISIBLE_DEVICES: "0"
+  NVIDIA_DRIVER_CAPABILITIES: "compute,utility,video"
+```
+
+#### 离线镜像分发
+
+联网构建机完成 `docker compose -f docker-compose.nas-cuda.yml build` 后，执行 `scripts/export_cuda_image.sh` 生成 `dist/aicam-cuda.tar.gz`。离线 NAS 只需要：
+
+```bash
+docker load -i aicam-cuda.tar.gz
+docker run ... aicam:cuda
+```
+
+该离线包必须包含 `/app/aicam`、`/app/pyserver`、Python site-packages、`ffmpeg`、CUDA/cuDNN runtime 和 `/app/models`。宿主机仍必须提供 NVIDIA 驱动与 Docker NVIDIA runtime，这是 GPU 容器访问显卡的唯一外部前置条件。
+
+如果某台 NAS 的 Compose UI 不支持 `runtime: nvidia`，才退回显式透传 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`。当前 `192.168.50.157` 已检测到 `nvidia-container-runtime` 和 `nvidia-container-cli`，因此首选 runtime 方案。
+
+#### CUDA 自检
+
+容器启动前或部署验证阶段必须运行：
+
+```bash
+python3 scripts/check_cuda_runtime.py
+```
+
+自检至少覆盖：
+
+- `nvidia-smi` 可执行且能看到 GPU。
+- `onnxruntime.get_available_providers()` 包含 `CUDAExecutionProvider`。
+- 创建最小 ONNX session 时 `session.get_providers()[0] == "CUDAExecutionProvider"`。
+- 失败时以非 0 exit code 退出，错误信息用于任务阻塞与部署排障。
+
+#### 运行时状态
+
+CUDA 部署成功后 `/api/system/inference-status` 应返回：
+
+```json
+{
+  "ready": true,
+  "gpu": true,
+  "mode": "cuda",
+  "device": "NVIDIA GeForce GTX 1660 SUPER"
+}
+```
+
+各模型状态的首 provider 必须为 `CUDAExecutionProvider`；允许 ONNX Runtime 在 provider 列表后附带 `CPUExecutionProvider` 作为辅助节点兜底，但不得让整个 session 首 provider 变成 CPU。
+
+### 9.4 手动触发扫描
 
 ```bash
 curl -X POST http://127.0.0.1:8080/api/system/rescan
@@ -1135,6 +1236,9 @@ curl -X POST http://127.0.0.1:8080/api/system/rescan
 |------|------|------|----------|
 | Python sidecar 进程异常退出 | 高 | 低 | Go 自动重启机制，最多 3 次 |
 | onnxruntime-silicon CoreML 兼容性 | 高 | 低 | 进入 GPU-only 阻塞状态，拒绝分析任务并暴露明确错误 |
+| NAS CUDA 镜像 CUDA/cuDNN/ORT 版本不匹配 | 高 | 中 | 使用 CUDA 专用 requirements 与启动前自检；失败时阻塞分析，不创建慢速 CPU 任务 |
+| DSM Compose 忽略 `runtime: nvidia` | 高 | 低 | 文档保留手动 `/dev/nvidia*` 透传备用方案，并通过 `check_cuda_runtime.py` 验证 |
+| 离线 NAS 首次启动尝试下载模型或依赖 | 高 | 低 | 镜像内置模型和依赖，设置 `AICAM_OFFLINE=1`，缺模型时直接失败并报告缺失文件 |
 | qt5 incompatibility: ultralytics 不需要 GUI | 低 | 低 | 设置 YOLO_VERBOSE=0，禁用 GUI |
 | macOS 文件系统权限 | 中 | 低 | 配置文档明确读写路径 |
 | Sidecar 通信延迟 | 中 | 低 | 支持 Unix Domain Socket 降低延迟 |

@@ -10,3 +10,7 @@ web/playwright-report/
 data/
 aicam
 *.pt
+models/*.onnx
+models/*.pth
+!models/.gitkeep
+dist/*.tar.gz

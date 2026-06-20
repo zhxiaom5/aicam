@@ -1,5 +1,8 @@
+ARG NODE_BASE_IMAGE=node:20-alpine
+ARG GO_BASE_IMAGE=golang:1.26.2-alpine
+
 # Stage 1: Frontend build
-FROM node:20-alpine AS frontend
+FROM ${NODE_BASE_IMAGE} AS frontend
 WORKDIR /app/web
 COPY web/package*.json ./
 RUN npm ci --silent
@@ -7,7 +10,7 @@ COPY web/ .
 RUN npm run build
 
 # Stage 2: Go build
-FROM golang:1.21-alpine AS gobuild
+FROM ${GO_BASE_IMAGE} AS gobuild
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
