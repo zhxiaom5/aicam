@@ -1,0 +1,93 @@
+#!/bin/bash
+set -euo pipefail
+
+APP_ROOT="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
+VAR_DIR="${TRIM_PKGVAR:-$APP_ROOT/var}"
+TMP_DIR="${TRIM_PKGTMP:-$APP_ROOT/tmp}"
+LISTEN_PORT="${wizard_listen_port:-${TRIM_SERVICE_PORT:-9087}}"
+UPSTREAM_HOST="${wizard_upstream_host:-192.168.50.157}"
+UPSTREAM_PORT="${wizard_upstream_port:-9087}"
+PID_FILE="$TMP_DIR/fnos-aicam-proxy.pid"
+LOG_FILE="$TMP_DIR/fnos-aicam-proxy.log"
+CONFIG_FILE="$VAR_DIR/config.yaml"
+BIN="$APP_ROOT/fnos-aicam-proxy"
+if [ ! -x "$BIN" ] && [ -x "$APP_ROOT/app/fnos-aicam-proxy" ]; then
+  BIN="$APP_ROOT/app/fnos-aicam-proxy"
+fi
+
+write_error() {
+  local message="$1"
+  echo "$message" >&2
+  if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+    echo "$message" > "$TRIM_TEMP_LOGFILE"
+  fi
+}
+
+is_running() {
+  if [ -f "$PID_FILE" ]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  pgrep -f "$BIN" >/dev/null 2>&1
+}
+
+write_config() {
+  mkdir -p "$VAR_DIR"
+  cat > "$CONFIG_FILE" <<EOF
+listen_host: 0.0.0.0
+listen_port: ${LISTEN_PORT}
+upstream_host: ${UPSTREAM_HOST}
+upstream_port: ${UPSTREAM_PORT}
+EOF
+}
+
+case "${1:-}" in
+  start)
+    mkdir -p "$VAR_DIR" "$TMP_DIR"
+    if is_running; then
+      exit 0
+    fi
+    if [ ! -x "$BIN" ]; then
+      write_error "fnos-aicam-proxy binary not found or not executable: $BIN"
+      exit 1
+    fi
+    write_config
+    cd "$APP_ROOT"
+    "$BIN" -config "$CONFIG_FILE" >> "$LOG_FILE" 2>&1 &
+    echo "$!" > "$PID_FILE"
+    exit 0
+    ;;
+  stop)
+    if [ -f "$PID_FILE" ]; then
+      pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 1 20); do
+          if ! kill -0 "$pid" 2>/dev/null; then
+            break
+          fi
+          sleep 0.2
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+          kill -9 "$pid" 2>/dev/null || true
+        fi
+      fi
+      rm -f "$PID_FILE"
+    fi
+    pkill -f "$BIN" >/dev/null 2>&1 || true
+    exit 0
+    ;;
+  status)
+    if is_running; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    write_error "Usage: $0 {start|stop|status}"
+    exit 1
+    ;;
+esac

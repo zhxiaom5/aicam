@@ -4,6 +4,44 @@
 
 ## 1. 架构总览
 
+### 1.0.1 fnOS TCP 转发代理
+
+`fnos-aicam-proxy/` 是独立于 AiCam 主服务的最小 TCP 转发组件，用于把 fnOS 插件入口暴露的端口转发到局域网内真实 AiCam 服务。
+
+默认链路：
+
+```text
+客户端 -> fnOS:9087 -> fnos-aicam-proxy -> 192.168.50.157:9087
+```
+
+代理读取 YAML 配置：
+
+```yaml
+listen_host: 0.0.0.0
+listen_port: 9087
+upstream_host: 192.168.50.157
+upstream_port: 9087
+```
+
+运行行为：
+
+- 使用 Go 标准库 `net` 监听 TCP
+- 每个客户端连接建立一个到上游的 TCP 连接
+- 双向 `io.Copy` 转发原始字节流
+- 任一方向结束后关闭两端连接
+- 上游连接失败时关闭当前客户端连接，监听器继续接受后续连接
+- 不做 HTTP 协议处理、TLS 终止、鉴权、缓存、重试队列或内容检查
+
+fnOS 打包：
+
+- 包名 `fnos-aicam-proxy`
+- `platform=x86`
+- `install_type=root`
+- `service_port=9087`
+- 生命周期脚本支持 `start`、`stop`、`status`
+- 向导配置项覆盖监听端口、上游 IP 和上游端口
+- 桌面入口打开 `http://fnOS-host:${wizard_listen_port}/`
+
 ### 1.0 Dashboard 加载策略
 
 - 仪表盘首屏采用“壳先出、数据后到”模式：

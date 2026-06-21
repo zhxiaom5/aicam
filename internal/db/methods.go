@@ -2026,7 +2026,6 @@ func (d *Database) GetAnalysisTaskSummariesPage(cameraID int, status string, dat
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	items := []AnalysisTaskSummary{}
 	for rows.Next() {
@@ -2043,12 +2042,20 @@ func (d *Database) GetAnalysisTaskSummariesPage(cameraID int, status string, dat
 			"done":       done,
 			"error":      errorCount,
 		}
-		latest, err := d.getLatestTaskForCameraLocked(item.CameraID, status, date)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		latest, err := d.getLatestTaskForCameraLocked(items[i].CameraID, status, date)
 		if err != nil {
 			return nil, err
 		}
-		item.LatestTask = latest
-		items = append(items, item)
+		items[i].LatestTask = latest
 	}
 	if items == nil {
 		items = []AnalysisTaskSummary{}

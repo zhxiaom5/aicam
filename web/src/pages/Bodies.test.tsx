@@ -68,8 +68,8 @@ describe("BodiesPage", () => {
     await waitFor(() => {
       const thumbnail = screen.getByAltText("Body-1");
       expect(thumbnail).toBeTruthy();
-      expect(thumbnail.getAttribute("style")).toContain("width: 96px");
-      expect(thumbnail.getAttribute("style")).toContain("height: 96px");
+      expect(thumbnail.getAttribute("style")).toContain("width: auto");
+      expect(thumbnail.getAttribute("style")).toContain("height: 180px");
       expect(thumbnail.getAttribute("style")).toContain("object-fit: contain");
     });
   });

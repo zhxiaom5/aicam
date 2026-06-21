@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOpenInMemory(t *testing.T) {
@@ -228,6 +229,55 @@ func TestCloneSnapshotKeepsExistingTargetUntouched(t *testing.T) {
 	}
 	if _, err := preserved.FindVideoFileByPath("/tmp/from-source.mp4"); err == nil {
 		t.Fatalf("expected source row not to overwrite existing target")
+	}
+}
+
+func TestGetAnalysisTaskSummariesPageDoesNotDeadlockWithSingleConnection(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "tasks.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	for i := 0; i < 3; i++ {
+		cam, err := db.FindOrCreateCamera(i+1, fmt.Sprintf("cam-%d", i+1), fmt.Sprintf("/videos/cam-%d", i+1))
+		if err != nil {
+			t.Fatalf("FindOrCreateCamera: %v", err)
+		}
+		for j := 0; j < 2; j++ {
+			vf := &VideoFile{
+				CameraID:  cam.ID,
+				FilePath:  fmt.Sprintf("/videos/cam-%d/video-%d.mp4", i+1, j+1),
+				FileName:  fmt.Sprintf("video-%d.mp4", j+1),
+				StartTime: fmt.Sprintf("2026-06-1%dT0%d:00:00Z", i, j),
+				Status:    "indexed",
+			}
+			if err := db.InsertVideoFile(vf); err != nil {
+				t.Fatalf("InsertVideoFile: %v", err)
+			}
+			if err := db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
+				t.Fatalf("InsertAnalysisTask: %v", err)
+			}
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		page, err := db.GetAnalysisTaskSummariesPage(0, "", "", 50, 0)
+		if err == nil && (page == nil || len(page.Items) != 3) {
+			err = fmt.Errorf("expected 3 camera summaries, got %#v", page)
+		}
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("GetAnalysisTaskSummariesPage: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("GetAnalysisTaskSummariesPage deadlocked with a single SQLite connection")
 	}
 }
 

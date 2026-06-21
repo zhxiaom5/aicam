@@ -1,0 +1,6 @@
+#!/bin/bash
+set -uo pipefail
+
+# Keep settings save side-effect free. The fnOS package can be restarted after
+# saving settings so wizard_* environment values are applied by cmd/main.
+exit 0

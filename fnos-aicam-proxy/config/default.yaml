@@ -1,0 +1,4 @@
+listen_host: 0.0.0.0
+listen_port: 9087
+upstream_host: 192.168.50.157
+upstream_port: 9087

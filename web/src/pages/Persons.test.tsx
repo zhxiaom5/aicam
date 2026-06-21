@@ -70,9 +70,37 @@ describe('PersonsPage', () => {
     await waitFor(() => {
       const thumbnail = screen.getByAltText('张三')
       expect(thumbnail).toBeTruthy()
-      expect(thumbnail.getAttribute('style')).toContain('width: 96px')
-      expect(thumbnail.getAttribute('style')).toContain('height: 96px')
+      expect(thumbnail.getAttribute('style')).toContain('width: auto')
+      expect(thumbnail.getAttribute('style')).toContain('height: 180px')
       expect(thumbnail.getAttribute('style')).toContain('object-fit: contain')
+    })
+  })
+
+  it('uses a two-column clustered layout and wraps long face labels', async () => {
+    const longLabel = 'face-1782037563771351606'
+    const { getPersons } = await import('../lib/api')
+    vi.mocked(getPersons).mockResolvedValueOnce([
+      {
+        id: 11,
+        label: longLabel,
+        category: 'unknown',
+        thumbnailUrl: '/api/thumbnails?path=face-long.jpg',
+        faceCount: 1,
+      },
+    ] as any)
+
+    render(
+      <MemoryRouter>
+        <PersonsPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      const grid = screen.getByTestId('person-card-grid')
+      expect(grid.getAttribute('style')).toContain('repeat(2, minmax(0, 1fr))')
+      const label = screen.getByText(longLabel)
+      expect(label.getAttribute('style')).toContain('overflow-wrap: anywhere')
+      expect(label.getAttribute('style')).toContain('word-break: break-all')
     })
   })
 

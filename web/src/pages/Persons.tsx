@@ -233,9 +233,13 @@ export default function PersonsPage() {
       </div>
 
       <div
+        data-testid="person-card-grid"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+          gridTemplateColumns:
+            clusterView === "clustered"
+              ? "repeat(2, minmax(0, 1fr))"
+              : "repeat(auto-fit, minmax(260px, 1fr))",
           gap: 12,
         }}
       >
@@ -263,51 +267,35 @@ export default function PersonsPage() {
                   marginBottom: 12,
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", alignItems: "center", gap: 14, minWidth: 0 }}>
                   {person.thumbnailUrl ? (
                     <button
                       type="button"
                       onClick={() => setPreviewPerson(person)}
                       aria-label={`预览 ${person.label}`}
-                      style={{
-                        padding: 0,
-                        border: 0,
-                        background: "transparent",
-                        cursor: "zoom-in",
-                        borderRadius: 10,
-                      }}
+                      style={identityThumbButtonStyle}
                     >
                       <img
                         src={person.thumbnailUrl}
                         alt={person.label}
-                        style={{
-                          width: 96,
-                          height: 96,
-                          borderRadius: 14,
-                          objectFit: "contain",
-                          border: "1px solid var(--border-color)",
-                          background: "#0a0a0a",
-                          display: "block",
-                        }}
+                        style={identityThumbImageStyle}
                       />
                     </button>
                   ) : (
-                    <div
-                      style={{
-                        width: 96,
-                        height: 96,
-                        borderRadius: 14,
-                        background: "rgba(75,131,255,0.12)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
+                    <div style={identityThumbPlaceholderStyle}>
                       <Users size={28} color="var(--accent-blue)" />
                     </div>
                   )}
-                  <div>
-                    <div style={{ fontSize: 14, fontWeight: 600 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 600,
+                        lineHeight: 1.35,
+                        overflowWrap: "anywhere",
+                        wordBreak: "break-all",
+                      }}
+                    >
                       {person.label}
                     </div>
                     <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -690,6 +678,37 @@ const rawThumbStyle: React.CSSProperties = {
   border: "1px solid var(--border-color)",
   background: "#0a0a0a",
   display: "block",
+};
+
+const identityThumbButtonStyle: React.CSSProperties = {
+  padding: 0,
+  border: "1px solid var(--border-color)",
+  background: "#0a0a0a",
+  cursor: "zoom-in",
+  borderRadius: 14,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  overflow: "hidden",
+  maxWidth: "min(220px, 42vw)",
+};
+
+const identityThumbImageStyle: React.CSSProperties = {
+  width: "auto",
+  height: 180,
+  maxWidth: "100%",
+  objectFit: "contain",
+  display: "block",
+};
+
+const identityThumbPlaceholderStyle: React.CSSProperties = {
+  width: 180,
+  height: 180,
+  borderRadius: 14,
+  background: "rgba(75,131,255,0.12)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
 };
 
 const inputStyle: React.CSSProperties = {

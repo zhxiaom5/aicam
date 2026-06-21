@@ -1,0 +1,12 @@
+{
+  ".url": {
+    "fnos-aicam-proxy.APPLICATION": {
+      "title": "AiCam Proxy",
+      "type": "url",
+      "protocol": "http",
+      "port": "${wizard_listen_port}",
+      "url": "/",
+      "allUsers": true
+    }
+  }
+}

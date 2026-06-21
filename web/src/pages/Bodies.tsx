@@ -271,50 +271,26 @@ export default function BodiesPage() {
                   marginBottom: 12,
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", alignItems: "center", gap: 14, minWidth: 0 }}>
                   {thumbnailUrl ? (
                     <button
                       type="button"
                       onClick={() => setPreviewBody({ ...body, thumbnailUrl })}
                       aria-label={`预览 ${body.label}`}
-                      style={{
-                        padding: 0,
-                        border: 0,
-                        background: "transparent",
-                        cursor: "zoom-in",
-                        borderRadius: 10,
-                      }}
+                      style={identityThumbButtonStyle}
                     >
                       <img
                         src={thumbnailUrl}
                         alt={body.label}
-                        style={{
-                          width: 96,
-                          height: 96,
-                          borderRadius: 14,
-                          objectFit: "contain",
-                          border: "1px solid var(--border-color)",
-                          background: "#0a0a0a",
-                          display: "block",
-                        }}
+                        style={identityThumbImageStyle}
                       />
                     </button>
                   ) : (
-                    <div
-                      style={{
-                        width: 96,
-                        height: 96,
-                        borderRadius: 14,
-                        background: "rgba(52,211,153,0.12)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
+                    <div style={identityThumbPlaceholderStyle}>
                       <PersonStanding size={28} color="var(--accent-green)" />
                     </div>
                   )}
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 14, fontWeight: 600 }}>
                       {body.label}
                     </div>
@@ -726,6 +702,37 @@ const rawThumbStyle: React.CSSProperties = {
   border: "1px solid var(--border-color)",
   background: "#0a0a0a",
   display: "block",
+};
+
+const identityThumbButtonStyle: React.CSSProperties = {
+  padding: 0,
+  border: "1px solid var(--border-color)",
+  background: "#0a0a0a",
+  cursor: "zoom-in",
+  borderRadius: 14,
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  overflow: "hidden",
+  maxWidth: "min(220px, 42vw)",
+};
+
+const identityThumbImageStyle: React.CSSProperties = {
+  width: "auto",
+  height: 180,
+  maxWidth: "100%",
+  objectFit: "contain",
+  display: "block",
+};
+
+const identityThumbPlaceholderStyle: React.CSSProperties = {
+  width: 180,
+  height: 180,
+  borderRadius: 14,
+  background: "rgba(52,211,153,0.12)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
 };
 
 const inputStyle: React.CSSProperties = {

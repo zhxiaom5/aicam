@@ -77,6 +77,25 @@ CUDA 镜像入口会在启动前运行 `scripts/check_cuda_runtime.py`。如果 
 
 CUDA 部署成功后，`/api/system/inference-status` 应显示 `mode=cuda`、`gpu=true`，模型 provider 首项为 `CUDAExecutionProvider`。
 
+## fnOS TCP 转发代理
+
+`fnos-aicam-proxy/` 是一个独立的 fnOS 原生 TCP 转发小包，用于把 fnOS 插件入口转发到局域网内 AiCam 服务。默认监听 `0.0.0.0:9087`，转发到 `192.168.50.157:9087`。
+
+```bash
+cd fnos-aicam-proxy
+go test ./...
+scripts/build-fnos-fpk.sh
+```
+
+产物位于 `fnos-aicam-proxy/dist/`：
+
+```text
+fnos-aicam-proxy-v<version>-x86_64.fpk
+fnos-aicam-proxy-x86_64.fpk
+```
+
+该代理只做原始 TCP 字节转发，不做 HTTP 反向代理、TLS、鉴权或协议解析；仅面向可信局域网使用。
+
 ## 技术栈
 
 - 后端：Go（`net/http` + chi router）
