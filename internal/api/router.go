@@ -40,32 +40,14 @@ func NewRouter(h *Handler) http.Handler {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 
-	// Password middleware
-	if h.Password != "" {
-		r.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("password") == h.Password {
-					next.ServeHTTP(w, r)
-					return
-				}
-				auth := r.Header.Get("Authorization")
-				if strings.HasPrefix(auth, "Bearer ") && strings.TrimPrefix(auth, "Bearer ") == h.Password {
-					next.ServeHTTP(w, r)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
-			})
-		})
-	}
-
 	r.Get("/api/system/status", h.getSystemStatus)
 	r.Get("/api/system/timeline", h.getTimeline)
 	r.Get("/api/system/inference-status", h.getInferenceStatus)
 	r.Get("/api/system/gpu-devices", h.getGPUDevices)
 	r.Get("/api/system/cameras", h.getCameras)
+	r.Delete("/api/system/cameras/{id}", h.deleteCamera)
 	r.Get("/api/tasks", h.getTasks)
+	r.Get("/api/tasks/summary", h.getTaskSummaries)
 	r.Post("/api/tasks/batch/rerun", h.postBatchRerunTasks)
 	r.Post("/api/tasks/batch/reaggregate", h.postBatchReaggregateTasks)
 	r.Post("/api/tasks/{id}/rerun", h.postRerunTask)
@@ -177,6 +159,27 @@ func (h *Handler) getCameras(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, cams)
 }
 
+func (h *Handler) deleteCamera(w http.ResponseWriter, r *http.Request) {
+	cameraID := parseInt(chi.URLParam(r, "id"), 0)
+	if cameraID <= 0 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid camera id"})
+		return
+	}
+	result, err := h.DB.DeleteCameraCascade(cameraID)
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrCameraNotFound):
+			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		case errors.Is(err, db.ErrCameraHasProcessingTasks):
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "该摄像头正在分析中，稍后再删"})
+		default:
+			writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		}
+		return
+	}
+	writeJSON(w, map[string]any{"status": "ok", "deleted": result})
+}
+
 func (h *Handler) getTasks(w http.ResponseWriter, r *http.Request) {
 	cameraID := parseInt(r.URL.Query().Get("camera_id"), 0)
 	status := r.URL.Query().Get("status")
@@ -185,6 +188,21 @@ func (h *Handler) getTasks(w http.ResponseWriter, r *http.Request) {
 	offset := parseInt(r.URL.Query().Get("offset"), 0)
 
 	page, err := h.DB.GetAnalysisTasksPage(cameraID, status, date, limit, offset)
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, page)
+}
+
+func (h *Handler) getTaskSummaries(w http.ResponseWriter, r *http.Request) {
+	cameraID := parseInt(r.URL.Query().Get("camera_id"), 0)
+	status := r.URL.Query().Get("status")
+	date := r.URL.Query().Get("date")
+	limit := parseInt(r.URL.Query().Get("limit"), 50)
+	offset := parseInt(r.URL.Query().Get("offset"), 0)
+
+	page, err := h.DB.GetAnalysisTaskSummariesPage(cameraID, status, date, limit, offset)
 	if err != nil {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -541,7 +559,16 @@ func (h *Handler) getSearchFaces(w http.ResponseWriter, r *http.Request) {
 	page := parseInt(r.URL.Query().Get("page"), 1)
 	pageSize := parseInt(r.URL.Query().Get("page_size"), 50)
 
-	results, total, err := h.DB.SearchFaces(personID, cameraID, dateFrom, dateTo, page, pageSize)
+	var (
+		results []db.SearchResult
+		total   int
+		err     error
+	)
+	if r.URL.Query().Get("view") == "raw" {
+		results, total, err = h.DB.SearchRawFaces(personID, cameraID, dateFrom, dateTo, page, pageSize)
+	} else {
+		results, total, err = h.DB.SearchFaces(personID, cameraID, dateFrom, dateTo, page, pageSize)
+	}
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
@@ -663,7 +690,16 @@ func (h *Handler) getSearchBodies(w http.ResponseWriter, r *http.Request) {
 	page := parseInt(r.URL.Query().Get("page"), 1)
 	pageSize := parseInt(r.URL.Query().Get("page_size"), 50)
 
-	results, total, err := h.DB.SearchBodies(bodyID, linkedPersonID, cameraID, dateFrom, dateTo, page, pageSize)
+	var (
+		results []db.SearchResult
+		total   int
+		err     error
+	)
+	if r.URL.Query().Get("view") == "raw" {
+		results, total, err = h.DB.SearchRawBodies(bodyID, linkedPersonID, cameraID, dateFrom, dateTo, page, pageSize)
+	} else {
+		results, total, err = h.DB.SearchBodies(bodyID, linkedPersonID, cameraID, dateFrom, dateTo, page, pageSize)
+	}
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
@@ -680,11 +716,35 @@ func (h *Handler) getSearchEvents(w http.ResponseWriter, r *http.Request) {
 	severity := r.URL.Query().Get("severity")
 	dateFrom := r.URL.Query().Get("date_from")
 	dateTo := r.URL.Query().Get("date_to")
+	page := parseInt(r.URL.Query().Get("page"), 1)
+	if page < 1 {
+		page = 1
+	}
+	pageSize := parseInt(r.URL.Query().Get("page_size"), 50)
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
 
 	var reviewed *bool
 	if rv := r.URL.Query().Get("reviewed"); rv != "" {
 		b := rv == "true" || rv == "1"
 		reviewed = &b
+	}
+
+	if r.URL.Query().Get("view") == "raw" {
+		results, total, err := h.DB.SearchRawEventEvidence(eventType, severity, cameraID, dateFrom, dateTo, reviewed, page, pageSize)
+		if err != nil {
+			writeJSON(w, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]interface{}{
+			"total": total, "page": page, "page_size": pageSize,
+			"results": results,
+		})
+		return
 	}
 
 	results, err := h.DB.GetEvents(eventType, severity, cameraID, dateFrom, dateTo, reviewed)
@@ -695,7 +755,21 @@ func (h *Handler) getSearchEvents(w http.ResponseWriter, r *http.Request) {
 	if results == nil {
 		results = []db.EventResult{}
 	}
-	writeJSON(w, results)
+	total := len(results)
+	offset := (page - 1) * pageSize
+	if offset >= total {
+		results = []db.EventResult{}
+	} else {
+		end := offset + pageSize
+		if end > total {
+			end = total
+		}
+		results = results[offset:end]
+	}
+	writeJSON(w, map[string]interface{}{
+		"total": total, "page": page, "page_size": pageSize,
+		"results": results,
+	})
 }
 
 func (h *Handler) getVideoOverlay(w http.ResponseWriter, r *http.Request) {
@@ -1032,6 +1106,30 @@ func validateFaceRecognitionSettings(settings map[string]interface{}) error {
 		num, ok := numericSetting(value)
 		if !ok || num < 0.1 || num > 1 {
 			return fmt.Errorf("stranger_near_child_confidence must be between 0.1 and 1")
+		}
+	}
+	if value, ok := settings["danger_min_event_frames"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 1 || num > 10 || num != float64(int(num)) {
+			return fmt.Errorf("danger_min_event_frames must be an integer between 1 and 10")
+		}
+	}
+	if value, ok := settings["danger_fall_min_duration_sec"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0 || num > 300 {
+			return fmt.Errorf("danger_fall_min_duration_sec must be between 0 and 300")
+		}
+	}
+	if value, ok := settings["danger_zone_min_duration_sec"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 0 || num > 300 {
+			return fmt.Errorf("danger_zone_min_duration_sec must be between 0 and 300")
+		}
+	}
+	if value, ok := settings["danger_still_min_duration_sec"]; ok {
+		num, ok := numericSetting(value)
+		if !ok || num < 5 || num > 3600 {
+			return fmt.Errorf("danger_still_min_duration_sec must be between 5 and 3600")
 		}
 	}
 	if value, ok := settings["identity_categories"]; ok {

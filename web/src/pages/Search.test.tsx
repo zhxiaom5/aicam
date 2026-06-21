@@ -68,7 +68,11 @@ describe("SearchPage", () => {
   });
 
   it("switches to danger event search mode and uses the real event api", async () => {
-    apiMocks.getSearchEvents.mockResolvedValue([
+    apiMocks.getSearchEvents.mockResolvedValue({
+      total: 1,
+      page: 1,
+      page_size: 50,
+      results: [
       {
         id: 7,
         videoFileId: 18,
@@ -86,7 +90,8 @@ describe("SearchPage", () => {
         startOffsetSec: 21,
         endOffsetSec: 27,
       },
-    ]);
+      ],
+    });
 
     render(
       <MemoryRouter>
@@ -110,7 +115,11 @@ describe("SearchPage", () => {
   });
 
   it("opens danger event search results in the event overlay player", async () => {
-    apiMocks.getSearchEvents.mockResolvedValue([
+    apiMocks.getSearchEvents.mockResolvedValue({
+      total: 1,
+      page: 1,
+      page_size: 50,
+      results: [
       {
         id: 7,
         videoFileId: 18,
@@ -128,7 +137,8 @@ describe("SearchPage", () => {
         startOffsetSec: 21,
         endOffsetSec: 27,
       },
-    ]);
+      ],
+    });
 
     render(
       <MemoryRouter initialEntries={["/search?mode=event&event_id=7"]}>
@@ -274,7 +284,9 @@ describe("SearchPage", () => {
     );
 
     await waitFor(() => {
-      expect(apiMocks.getSearchFaces).toHaveBeenCalledWith({ person_id: "1" });
+      expect(apiMocks.getSearchFaces).toHaveBeenCalledWith(
+        expect.objectContaining({ person_id: "1" }),
+      );
     });
   });
 

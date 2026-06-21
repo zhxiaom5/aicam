@@ -24,6 +24,40 @@ func setupTestDB(t *testing.T) *db.Database {
 	return database
 }
 
+func TestPasswordAuthenticationIsDisabled(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	frontend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html>AiCam</html>"))
+	})
+	srv := httptest.NewServer(NewRouter(&Handler{DB: database, Password: "ted", FrontendFS: frontend}))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET frontend: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected frontend 200, got %d body=%s", resp.StatusCode, string(body))
+	}
+	if !bytes.Contains(body, []byte("AiCam")) {
+		t.Fatalf("expected frontend body, got %s", string(body))
+	}
+
+	apiResp, err := http.Get(srv.URL + "/api/system/status")
+	if err != nil {
+		t.Fatalf("GET api: %v", err)
+	}
+	defer apiResp.Body.Close()
+	if apiResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected unauthenticated api 200 because auth is disabled, got %d", apiResp.StatusCode)
+	}
+}
+
 func TestGetInferenceStatusNilClient(t *testing.T) {
 	// TC related: inference status with no sidecar
 	database := setupTestDB(t)
@@ -50,6 +84,107 @@ func TestGetInferenceStatusNilClient(t *testing.T) {
 	}
 	if result["error"] == nil {
 		t.Error("expected error message when sidecar is nil")
+	}
+}
+
+func TestDeleteCameraEndpointCascade(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	videoPath := filepath.Join(t.TempDir(), "camera.mp4")
+	if err := os.WriteFile(videoPath, []byte("real-video"), 0644); err != nil {
+		t.Fatalf("write real video: %v", err)
+	}
+	if _, err := database.Conn().Exec(`
+		INSERT INTO cameras (id, root_id, name, source_path, ss_camera_id, enabled, config)
+		VALUES (1, 1, '删除摄像头', '/videos/delete', 0, 1, '{}');
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (11, 1, 1, ?, 'camera.mp4', '2026-06-17T10:00:00Z', 60, 12, 'done');
+		INSERT INTO analysis_tasks (id, video_file_id, task_type, status)
+		VALUES (101, 11, 'analyze', 'done');
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, confidence)
+		VALUES (1001, 11, 1, '2026-06-17T10:00:01Z', 1, 'face', 0.9);
+		INSERT INTO identity_appearances (id, identity_type, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, detection_count)
+		VALUES (301, 'face', 11, 1, '2026-06-17T10:00:01Z', '2026-06-17T10:00:02Z', 1, 2, 1);
+		INSERT INTO events (id, video_file_id, camera_id, event_type, severity, start_time, end_time, detection_ids, confidence)
+		VALUES (501, 11, 1, 'fall', 'medium', '2026-06-17T10:00:03Z', '2026-06-17T10:00:04Z', '[1001]', 0.8);
+		INSERT INTO summaries (id, date, camera_id, content)
+		VALUES (601, '2026-06-17', 1, '{}')`, videoPath); err != nil {
+		t.Fatalf("seed camera data: %v", err)
+	}
+
+	srv := httptest.NewServer(NewRouter(&Handler{DB: database}))
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodDelete, srv.URL+"/api/system/cameras/1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("DELETE /api/system/cameras/1: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(body))
+	}
+	var payload struct {
+		Status  string `json:"status"`
+		Deleted struct {
+			VideoFiles  int `json:"video_files"`
+			Tasks       int `json:"tasks"`
+			Detections  int `json:"detections"`
+			Appearances int `json:"appearances"`
+			Events      int `json:"events"`
+			Summaries   int `json:"summaries"`
+		} `json:"deleted"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Status != "ok" || payload.Deleted.VideoFiles != 1 || payload.Deleted.Tasks != 1 || payload.Deleted.Detections != 1 || payload.Deleted.Appearances != 1 || payload.Deleted.Events != 1 || payload.Deleted.Summaries != 1 {
+		t.Fatalf("unexpected delete response: %+v", payload)
+	}
+	if _, err := os.Stat(videoPath); err != nil {
+		t.Fatalf("real video file should remain: %v", err)
+	}
+}
+
+func TestDeleteCameraEndpointMissingAndProcessing(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+	if _, err := database.Conn().Exec(`
+		INSERT INTO cameras (id, root_id, name, source_path, ss_camera_id, enabled, config)
+		VALUES (1, 1, '正在分析摄像头', '/videos/processing', 0, 1, '{}');
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (11, 1, 1, '/tmp/processing.mp4', 'processing.mp4', '2026-06-17T10:00:00Z', 60, 12, 'processing');
+		INSERT INTO analysis_tasks (id, video_file_id, task_type, status)
+		VALUES (101, 11, 'analyze', 'processing')`); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(NewRouter(&Handler{DB: database}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/system/cameras/404", http.StatusNotFound},
+		{"/api/system/cameras/1", http.StatusConflict},
+	} {
+		req, err := http.NewRequest(http.MethodDelete, srv.URL+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("DELETE %s: %v", tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("DELETE %s expected %d, got %d", tc.path, tc.want, resp.StatusCode)
+		}
 	}
 }
 
@@ -1066,15 +1201,18 @@ func TestGetSearchEventsReturnsRealDetailsAndFallbackSnapshot(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 
-	var events []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
+	var page struct {
+		Total   int              `json:"total"`
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(events))
+	if page.Total != 1 || len(page.Results) != 1 {
+		t.Fatalf("expected 1 event, got total=%d len=%d", page.Total, len(page.Results))
 	}
 
-	item := events[0]
+	item := page.Results[0]
 	if got := item["end_time"]; got != "2026-06-15T03:34:27Z" {
 		t.Fatalf("expected end_time to be populated, got %v", got)
 	}
@@ -1090,6 +1228,70 @@ func TestGetSearchEventsReturnsRealDetailsAndFallbackSnapshot(t *testing.T) {
 	}
 	if got := item["frame_offset_sec"]; got != float64(21) {
 		t.Fatalf("expected frame_offset_sec 21, got %v", got)
+	}
+}
+
+func TestSearchRawViewsReturnDetectionEvidence(t *testing.T) {
+	database := setupTestDB(t)
+	defer database.Close()
+
+	if _, err := database.Conn().Exec(`
+		INSERT INTO cameras (id, root_id, name, ss_camera_id, enabled, config) VALUES (1, 1, 'cam', 1, 1, '{}');
+		INSERT INTO persons (id, label, category, face_count) VALUES (9, '阿姨', 'family', 1);
+		INSERT INTO body_identities (id, label, category, appearance_count, link_status) VALUES (11, 'Body-A', 'unknown', 1, 'unlinked');
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, end_time, duration_sec, file_size, status)
+		VALUES (18, 1, 1, '/videos/a.mp4', 'a.mp4', '2026-06-15T03:34:00Z', '2026-06-15T03:35:00Z', 60, 1234, 'done');
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, thumbnail_path, person_id, body_identity_id)
+		VALUES
+		  (101, 18, 1, '2026-06-15T03:34:21Z', 21, 'face', '[1,2,3,4]', 0.91, 'face-101.jpg', 9, NULL),
+		  (102, 18, 1, '2026-06-15T03:34:22Z', 22, 'person', '[10,20,30,40]', 0.81, 'body-102.jpg', NULL, 11);
+		INSERT INTO events (id, video_file_id, camera_id, event_type, severity, start_time, end_time, detection_ids, confidence, reviewed)
+		VALUES (7, 18, 1, 'fall', 'medium', '2026-06-15T03:34:22Z', '2026-06-15T03:34:25Z', '[102]', 0.65, 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(NewRouter(&Handler{DB: database}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name      string
+		path      string
+		wantType  string
+		wantRawID float64
+		wantLabel string
+		wantEvent bool
+	}{
+		{name: "face", path: "/api/search/faces?view=raw", wantType: "face", wantRawID: 101, wantLabel: "阿姨"},
+		{name: "body", path: "/api/search/bodies?view=raw", wantType: "body", wantRawID: 102, wantLabel: "Body-A"},
+		{name: "event", path: "/api/search/events?view=raw", wantType: "event", wantRawID: 102, wantLabel: "跌倒/躺倒", wantEvent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := http.Get(srv.URL + tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var payload struct {
+				Total   int              `json:"total"`
+				Results []map[string]any `json:"results"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Total != 1 || len(payload.Results) != 1 {
+				t.Fatalf("expected one raw result, got %+v", payload)
+			}
+			got := payload.Results[0]
+			if got["raw_detection_id"] != tc.wantRawID || got["identity_type"] != tc.wantType || got["identity_label"] != tc.wantLabel {
+				t.Fatalf("unexpected raw result: %#v", got)
+			}
+			if got["raw"] != true {
+				t.Fatalf("expected raw=true, got %#v", got["raw"])
+			}
+			if tc.wantEvent && got["event_id"] != float64(7) {
+				t.Fatalf("expected event_id 7, got %#v", got["event_id"])
+			}
+		})
 	}
 }
 

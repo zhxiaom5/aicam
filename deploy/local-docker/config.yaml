@@ -1,0 +1,43 @@
+surveillance:
+  video_root: "/videos"
+  file_extensions:
+    - ".mp4"
+    - ".avi"
+    - ".h264"
+
+analysis:
+  fps: 1
+  frame_interval_sec: 1
+  frame_extraction_mode: "seek"
+  seek_batch_size: 4
+  detection_confidence: 0.5
+  face_confidence: 0.65
+  face_min_cluster_samples: 5
+  face_cluster_distance_threshold: 0.42
+  max_gpu_workers: 1
+
+summary:
+  schedule_time: "08:00"
+  lookback_days: 1
+
+web:
+  host: "127.0.0.1"
+  port: 8080
+  password: ""
+
+sidecar:
+  host: "127.0.0.1"
+  port: 9090
+  venv_path: ""
+  python_bin: "python3"
+  backend_mode: "auto"
+  gpu_device_id: ""
+  auto_install: false
+  startup_timeout_sec: 120
+  max_restarts: 3
+
+storage:
+  db_path: "/app/data/db/index.db"
+  thumbnail_dir: "/app/data/thumbnails"
+  snapshot_dir: "/app/data/snapshots"
+  retention_days: 90

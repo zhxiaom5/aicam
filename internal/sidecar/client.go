@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -157,12 +158,23 @@ func (c *Client) Status() (*StatusResult, error) {
 // WaitReady polls /status until the sidecar reports ready=true.
 func (c *Client) WaitReady(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	var lastErr string
 	for time.Now().Before(deadline) {
 		st, err := c.Status()
 		if err == nil && st.Ready {
 			return nil
 		}
+		if err != nil {
+			lastErr = err.Error()
+		} else if st.Error != "" {
+			lastErr = st.Error
+		} else if st.Mode != "" {
+			lastErr = fmt.Sprintf("mode=%s ready=%v gpu=%v", st.Mode, st.Ready, st.GPU)
+		}
 		time.Sleep(500 * time.Millisecond)
+	}
+	if lastErr != "" {
+		return fmt.Errorf("sidecar not ready within %v: %s", timeout, lastErr)
 	}
 	return fmt.Errorf("sidecar not ready within %v", timeout)
 }
@@ -260,7 +272,8 @@ func (m *LifecycleManager) Start() error {
 	if err != nil {
 		return fmt.Errorf("sidecar stderr pipe: %w", err)
 	}
-	go io.Copy(io.Discard, stderr) // TODO: pipe to log
+	var stderrBuf bytes.Buffer
+	go io.Copy(&stderrBuf, stderr)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("sidecar start: %w", err)
@@ -273,7 +286,11 @@ func (m *LifecycleManager) Start() error {
 		startupTimeout = 30 * time.Second
 	}
 	if err := m.client.WaitReady(startupTimeout); err != nil {
+		stderrSummary := strings.TrimSpace(stderrBuf.String())
 		m.Stop()
+		if stderrSummary != "" {
+			return fmt.Errorf("sidecar startup: %w; stderr: %s", err, truncate(stderrSummary, 4096))
+		}
 		return fmt.Errorf("sidecar startup: %w", err)
 	}
 	return nil
@@ -285,4 +302,11 @@ func (m *LifecycleManager) Stop() {
 		m.cmd.Process.Kill()
 		m.cmd.Wait()
 	}
+}
+
+func truncate(value string, max int) string {
+	if len(value) <= max {
+		return value
+	}
+	return value[:max] + "..."
 }

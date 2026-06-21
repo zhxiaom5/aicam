@@ -106,3 +106,43 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Error("expected error for missing config file")
 	}
 }
+
+func TestAICAMPasswordOverridesConfig(t *testing.T) {
+	t.Setenv("AICAM_PASSWORD", "from-env")
+	tmpFile := t.TempDir() + "/test_config.yaml"
+	yaml := []byte(`
+web:
+  host: "0.0.0.0"
+  port: 9000
+  password: ""
+`)
+	if err := os.WriteFile(tmpFile, yaml, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(tmpFile)
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if cfg.Web.Password != "from-env" {
+		t.Fatalf("expected env password override, got %q", cfg.Web.Password)
+	}
+}
+
+func TestValidateSafeWebExposure(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Web.Host = "127.0.0.1"
+	cfg.Web.Password = ""
+	if err := ValidateSafeWebExposure(cfg); err != nil {
+		t.Fatalf("loopback without password should be allowed: %v", err)
+	}
+
+	cfg.Web.Host = "0.0.0.0"
+	if err := ValidateSafeWebExposure(cfg); err != nil {
+		t.Fatalf("non-loopback without password should be allowed because auth is disabled: %v", err)
+	}
+
+	cfg.Web.Password = "secret"
+	if err := ValidateSafeWebExposure(cfg); err != nil {
+		t.Fatalf("non-loopback with password should be allowed: %v", err)
+	}
+}

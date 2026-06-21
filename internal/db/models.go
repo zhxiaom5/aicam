@@ -13,6 +13,18 @@ type Camera struct {
 	Config     string `json:"config"`
 }
 
+type DeleteCameraResult struct {
+	CameraID      int `json:"camera_id"`
+	VideoFiles    int `json:"video_files"`
+	Tasks         int `json:"tasks"`
+	Detections    int `json:"detections"`
+	Appearances   int `json:"appearances"`
+	Events        int `json:"events"`
+	Summaries     int `json:"summaries"`
+	OrphanPersons int `json:"orphan_persons"`
+	OrphanBodies  int `json:"orphan_bodies"`
+}
+
 type VideoRoot struct {
 	ID           int     `json:"id"`
 	Name         string  `json:"name"`
@@ -102,6 +114,10 @@ type DangerRuleSettings struct {
 	ChildAloneConfidence           float64 `json:"child_alone_confidence"`
 	StrangerNearChildDistanceRatio float64 `json:"stranger_near_child_distance_ratio"`
 	StrangerNearChildConfidence    float64 `json:"stranger_near_child_confidence"`
+	DangerMinEventFrames           int     `json:"danger_min_event_frames"`
+	DangerFallMinDurationSec       float64 `json:"danger_fall_min_duration_sec"`
+	DangerZoneMinDurationSec       float64 `json:"danger_zone_min_duration_sec"`
+	DangerStillMinDurationSec      float64 `json:"danger_still_min_duration_sec"`
 }
 
 type IdentityAppearance struct {
@@ -125,6 +141,7 @@ type IdentityAppearance struct {
 
 type Event struct {
 	ID           int     `json:"id"`
+	VideoFileID  int     `json:"video_file_id"`
 	CameraID     int     `json:"camera_id"`
 	EventType    string  `json:"event_type"`
 	Severity     string  `json:"severity"`
@@ -136,6 +153,23 @@ type Event struct {
 	Confidence   float64 `json:"confidence"`
 	SnapshotPath string  `json:"snapshot_path"`
 	Reviewed     bool    `json:"reviewed"`
+	EvidenceJSON string  `json:"evidence_json"`
+	ReviewStatus string  `json:"review_status"`
+	RuleVersion  string  `json:"rule_version"`
+}
+
+type DangerObservation struct {
+	DetectionID    int
+	VideoFileID    int
+	CameraID       int
+	Timestamp      string
+	FrameOffsetSec float64
+	BBox           string
+	Confidence     float64
+	BodyIdentityID int
+	LinkedPersonID int
+	Category       string
+	ThumbnailPath  string
 }
 
 type DailySummary struct {
@@ -157,28 +191,39 @@ type PersonFace struct {
 }
 
 type SearchResult struct {
-	ID                 int     `json:"id"`
-	AppearanceID       int     `json:"appearance_id,omitempty"`
-	VideoFileID        int     `json:"video_file_id"`
-	CameraName         string  `json:"camera_name"`
-	Timestamp          string  `json:"timestamp"`
-	StartTime          string  `json:"start_time,omitempty"`
-	EndTime            string  `json:"end_time,omitempty"`
-	VideoFile          string  `json:"video_file"`
-	FileName           string  `json:"file_name"`
-	FrameOffsetSec     float64 `json:"frame_offset_sec"`
-	StartOffsetSec     float64 `json:"start_offset_sec,omitempty"`
-	EndOffsetSec       float64 `json:"end_offset_sec,omitempty"`
-	DurationSec        float64 `json:"duration_sec,omitempty"`
-	DetectionCount     int     `json:"detection_count,omitempty"`
-	Confidence         float64 `json:"confidence"`
-	ThumbnailURL       string  `json:"thumbnail_url"`
-	PersonLabel        string  `json:"person_label"`
-	IdentityLabel      string  `json:"identity_label"`
-	IdentityType       string  `json:"identity_type"`
-	LinkedFacePersonID *int    `json:"linked_face_person_id,omitempty"`
-	LinkedFaceLabel    string  `json:"linked_face_label,omitempty"`
-	Status             string  `json:"status"`
+	ID                     int       `json:"id"`
+	AppearanceID           int       `json:"appearance_id,omitempty"`
+	RawDetectionID         int       `json:"raw_detection_id,omitempty"`
+	VideoFileID            int       `json:"video_file_id"`
+	CameraID               int       `json:"camera_id,omitempty"`
+	CameraName             string    `json:"camera_name"`
+	Timestamp              string    `json:"timestamp"`
+	StartTime              string    `json:"start_time,omitempty"`
+	EndTime                string    `json:"end_time,omitempty"`
+	VideoFile              string    `json:"video_file"`
+	FileName               string    `json:"file_name"`
+	FrameOffsetSec         float64   `json:"frame_offset_sec"`
+	StartOffsetSec         float64   `json:"start_offset_sec,omitempty"`
+	EndOffsetSec           float64   `json:"end_offset_sec,omitempty"`
+	DurationSec            float64   `json:"duration_sec,omitempty"`
+	DetectionCount         int       `json:"detection_count,omitempty"`
+	Confidence             float64   `json:"confidence"`
+	ThumbnailURL           string    `json:"thumbnail_url"`
+	BBox                   []float64 `json:"bbox,omitempty"`
+	PersonLabel            string    `json:"person_label"`
+	IdentityLabel          string    `json:"identity_label"`
+	IdentityType           string    `json:"identity_type"`
+	ClusteredIdentityID    *int      `json:"clustered_identity_id,omitempty"`
+	ClusteredIdentityLabel string    `json:"clustered_identity_label,omitempty"`
+	LinkedFacePersonID     *int      `json:"linked_face_person_id,omitempty"`
+	LinkedFaceLabel        string    `json:"linked_face_label,omitempty"`
+	Status                 string    `json:"status"`
+	Raw                    bool      `json:"raw,omitempty"`
+	EventID                int       `json:"event_id,omitempty"`
+	EventType              string    `json:"event_type,omitempty"`
+	Severity               string    `json:"severity,omitempty"`
+	Reviewed               bool      `json:"reviewed,omitempty"`
+	PersonLabels           []string  `json:"person_labels,omitempty"`
 }
 
 type PersonResult struct {
@@ -208,6 +253,9 @@ type EventResult struct {
 	FrameOffsetSec float64  `json:"frame_offset_sec"`
 	StartOffsetSec float64  `json:"start_offset_sec"`
 	EndOffsetSec   float64  `json:"end_offset_sec"`
+	EvidenceJSON   string   `json:"evidence_json"`
+	ReviewStatus   string   `json:"review_status"`
+	RuleVersion    string   `json:"rule_version"`
 }
 
 type VideoOverlayBox struct {
@@ -257,6 +305,32 @@ type AnalysisTaskPage struct {
 	Total  int                  `json:"total"`
 	Limit  int                  `json:"limit"`
 	Offset int                  `json:"offset"`
+}
+
+type AnalysisTaskClaim struct {
+	ID          int
+	VideoFileID int
+	TaskType    string
+	Status      string
+	CreatedAt   string
+}
+
+type AnalysisTaskSummary struct {
+	CameraID           int                 `json:"camera_id"`
+	CameraName         string              `json:"camera_name"`
+	TaskCount          int                 `json:"task_count"`
+	VideoCount         int                 `json:"video_count"`
+	Dates              []string            `json:"dates"`
+	StatusCounts       map[string]int      `json:"status_counts"`
+	LatestTask         *AnalysisTaskResult `json:"latest_task,omitempty"`
+	PerformanceSummary map[string]any      `json:"performance_summary,omitempty"`
+}
+
+type AnalysisTaskSummaryPage struct {
+	Items  []AnalysisTaskSummary `json:"items"`
+	Total  int                   `json:"total"`
+	Limit  int                   `json:"limit"`
+	Offset int                   `json:"offset"`
 }
 
 type SystemStatus struct {

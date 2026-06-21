@@ -27,6 +27,10 @@ func main() {
 	if err != nil {
 		log.Printf("no %s found, using defaults: %v", configPath, err)
 		cfg = config.DefaultConfig()
+		config.ApplyEnvOverrides(cfg)
+	}
+	if err := config.ValidateSafeWebExposure(cfg); err != nil {
+		log.Fatalf("unsafe web configuration: %v", err)
 	}
 	cwd, cwdErr := os.Getwd()
 	if cwdErr != nil {

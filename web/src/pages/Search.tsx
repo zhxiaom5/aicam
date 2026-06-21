@@ -50,6 +50,22 @@ function toDateOnly(value: string) {
   return date.toISOString().slice(0, 10);
 }
 
+function initialDateRange(params: URLSearchParams) {
+  const hour = Number(params.get("hour") || "");
+  const baseDate = params.get("date_from") || params.get("date_to") || "";
+  if (baseDate && Number.isInteger(hour) && hour >= 0 && hour <= 23) {
+    const day = baseDate.slice(0, 10);
+    return {
+      from: day,
+      to: day,
+    };
+  }
+  return {
+    from: params.get("date_from") || "",
+    to: params.get("date_to") || "",
+  };
+}
+
 function adaptEventResult(event: EventItem): DetectionResult {
   const startOffset = event.startOffsetSec ?? event.frameOffsetSec ?? 0;
   const endOffset = event.endOffsetSec ?? startOffset;
@@ -82,6 +98,39 @@ function adaptEventResult(event: EventItem): DetectionResult {
   };
 }
 
+function ViewExplain({
+  view,
+  mode,
+}: {
+  view: "clustered" | "raw";
+  mode: "face" | "body" | "event";
+}) {
+  const rawText =
+    mode === "event"
+      ? "聚类前显示危险事件生成前的证据帧，用来排查规则命中依据；证据帧不能等同于最终风险事件。"
+      : "聚类前显示逐帧原始检测样本，用来排查漏聚类、误聚类或阈值过严；这些样本不等同于最终身份。";
+  const clusteredText =
+    mode === "event"
+      ? "聚类后显示按危险规则和时间段聚合后的最终事件，适合查看、复核和统计。"
+      : "聚类后显示按身份和连续出现片段聚合后的结果，适合检索、标注、合并和统计。";
+  return (
+    <div
+      style={{
+        marginBottom: 16,
+        padding: "10px 12px",
+        borderRadius: 8,
+        border: "1px solid var(--border-color)",
+        background: "var(--bg-secondary)",
+        color: "var(--text-muted)",
+        fontSize: 12,
+        lineHeight: 1.6,
+      }}
+    >
+      {view === "raw" ? rawText : clusteredText}
+    </div>
+  );
+}
+
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [searchMode, setSearchMode] = useState<"face" | "body" | "event">(() => {
@@ -101,8 +150,9 @@ export default function SearchPage() {
     const initialCameraId = searchParams.get("camera_id");
     return initialCameraId ? Number(initialCameraId) : undefined;
   });
-  const [dateFrom, setDateFrom] = useState(() => searchParams.get("date_from") || "");
-  const [dateTo, setDateTo] = useState(() => searchParams.get("date_to") || "");
+  const [dateFrom, setDateFrom] = useState(() => initialDateRange(searchParams).from);
+  const [dateTo, setDateTo] = useState(() => initialDateRange(searchParams).to);
+  const [hourFilter] = useState(() => searchParams.get("hour") || "");
   const [selectedEventId] = useState<number | undefined>(() => {
     const initialEventId = searchParams.get("event_id");
     return initialEventId ? Number(initialEventId) : undefined;
@@ -110,6 +160,9 @@ export default function SearchPage() {
   const [selectedEventType, setSelectedEventType] = useState(() => searchParams.get("event_type") || "");
   const [selectedSeverity, setSelectedSeverity] = useState(() => searchParams.get("severity") || "");
   const [selectedReviewed, setSelectedReviewed] = useState(() => searchParams.get("reviewed") || "");
+  const [clusterView, setClusterView] = useState<"clustered" | "raw">(() =>
+    searchParams.get("view") === "raw" ? "raw" : "clustered",
+  );
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [page, setPage] = useState(1);
   const [selectedResult, setSelectedResult] = useState<DetectionResult | null>(null);
@@ -119,9 +172,10 @@ export default function SearchPage() {
   const [cameras, setCameras] = useState<any[]>([]);
   const [categories, setCategories] = useState<IdentityCategory[]>([]);
   const [results, setResults] = useState<DetectionResult[]>([]);
+  const [totalResults, setTotalResults] = useState(0);
   const pageSize = 24;
-  const totalPages = Math.max(1, Math.ceil(results.length / pageSize));
-  const pageResults = results.slice((page - 1) * pageSize, page * pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalResults / pageSize));
+  const pageResults = results;
 
   useEffect(() => {
     getPersons().then(setPersons).catch(() => {});
@@ -146,11 +200,23 @@ export default function SearchPage() {
       if (selectedReviewed) params.reviewed = selectedReviewed;
     }
     if (selectedCamera) params.camera_id = String(selectedCamera);
-    if (dateFrom) params.date_from = dateFrom;
-    if (dateTo) params.date_to = dateTo;
+    const hour = Number(hourFilter);
+    const hasHourFilter = Number.isInteger(hour) && hour >= 0 && hour <= 23 && dateFrom;
+    if (hasHourFilter) {
+      const hh = String(hour).padStart(2, "0");
+      params.date_from = `${dateFrom.slice(0, 10)}T${hh}:00:00`;
+      params.date_to = `${dateFrom.slice(0, 10)}T${hh}:59:59`;
+    } else {
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
+    }
+    params.page = String(page);
+    params.page_size = String(pageSize);
+    params.view = clusterView;
 
     const nextSearchParams = new URLSearchParams();
     nextSearchParams.set("mode", searchMode);
+    if (clusterView === "raw") nextSearchParams.set("view", "raw");
     if (searchMode === "face" && selectedPerson) nextSearchParams.set("person_id", String(selectedPerson));
     if (searchMode === "body" && selectedBody) nextSearchParams.set("body_id", String(selectedBody));
     if (searchMode === "event" && selectedEventId) nextSearchParams.set("event_id", String(selectedEventId));
@@ -160,6 +226,7 @@ export default function SearchPage() {
     if (selectedCamera) nextSearchParams.set("camera_id", String(selectedCamera));
     if (dateFrom) nextSearchParams.set("date_from", dateFrom);
     if (dateTo) nextSearchParams.set("date_to", dateTo);
+    if (hourFilter) nextSearchParams.set("hour", hourFilter);
     const currentParams = searchParams.toString();
     const targetParams = nextSearchParams.toString();
     if (currentParams !== targetParams) {
@@ -171,18 +238,26 @@ export default function SearchPage() {
         ? getSearchFaces(params)
         : searchMode === "body"
           ? getSearchBodies(params)
-          : getSearchEvents(params).then((events) => ({
-              results: (Array.isArray(events) ? events : []).map(adaptEventResult),
+          : getSearchEvents(params).then((data) => ({
+              ...data,
+              results:
+                clusterView === "raw"
+                  ? Array.isArray(data.results) ? data.results : []
+                  : (Array.isArray(data.results) ? data.results : []).map(adaptEventResult),
             }));
     searchRequest
       .then((data) => {
         const nextResults = data && (data as any).results ? (data as any).results : [];
         setResults(nextResults);
+        setTotalResults(Number((data as any)?.total ?? nextResults.length));
         if (searchMode === "event" && selectedEventId) {
           setSelectedResult(nextResults.find((item: DetectionResult) => item.id === selectedEventId) || null);
         }
       })
-      .catch(() => setResults([]));
+      .catch(() => {
+        setResults([]);
+        setTotalResults(0);
+      });
   }, [
     searchMode,
     selectedPerson,
@@ -194,6 +269,9 @@ export default function SearchPage() {
     selectedCamera,
     dateFrom,
     dateTo,
+    hourFilter,
+    page,
+    clusterView,
     searchParams,
     setSearchParams,
   ]);
@@ -222,6 +300,44 @@ export default function SearchPage() {
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div
+            style={{
+              display: "flex",
+              padding: 4,
+              borderRadius: 8,
+              border: "1px solid var(--border-color)",
+              background: "var(--bg-secondary)",
+            }}
+          >
+            <button
+              onClick={() => {
+                setClusterView("clustered");
+                setSelectedResult(null);
+                setPage(1);
+              }}
+              style={{
+                ...segBtn,
+                background: clusterView === "clustered" ? "var(--accent-blue)" : "transparent",
+                color: clusterView === "clustered" ? "#fff" : "var(--text-secondary)",
+              }}
+            >
+              聚类后
+            </button>
+            <button
+              onClick={() => {
+                setClusterView("raw");
+                setSelectedResult(null);
+                setPage(1);
+              }}
+              style={{
+                ...segBtn,
+                background: clusterView === "raw" ? "var(--accent-blue)" : "transparent",
+                color: clusterView === "raw" ? "#fff" : "var(--text-secondary)",
+              }}
+            >
+              聚类前
+            </button>
+          </div>
           <div
             style={{
               display: "flex",
@@ -306,6 +422,8 @@ export default function SearchPage() {
         </div>
       </div>
 
+      <ViewExplain view={clusterView} mode={searchMode} />
+
       {/* Filters */}
       <div
         style={{
@@ -331,7 +449,7 @@ export default function SearchPage() {
             <span style={{ fontSize: 14, fontWeight: 500 }}>筛选条件</span>
           </div>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            {results.length} 条结果
+            {totalResults} 条结果
           </span>
         </div>
 
@@ -657,7 +775,9 @@ export default function SearchPage() {
                         >
                           {r.identityType === "event"
                             ? `${severityLabels[r.severity || ""] || "风险"} · ${r.reviewed ? "已查看" : "未查看"}`
-                            : `持续 ${formatDuration(r.durationSec)} · ${r.detectionCount || 0} 帧`}
+                            : clusterView === "raw"
+                              ? `原始帧 · ${r.clusteredIdentityLabel ? `已归入 ${r.clusteredIdentityLabel}` : "未归入身份"}`
+                              : `持续 ${formatDuration(r.durationSec)} · ${r.detectionCount || 0} 帧`}
                         </div>
                         <div
                           style={{
@@ -745,7 +865,9 @@ export default function SearchPage() {
                           {new Date(r.startTime || r.timestamp).toLocaleString("zh-CN")} ·{" "}
                           {r.identityType === "event"
                             ? `${severityLabels[r.severity || ""] || "风险"} · ${r.reviewed ? "已查看" : "未查看"}`
-                            : `持续 ${formatDuration(r.durationSec)}`}
+                            : clusterView === "raw"
+                              ? `原始帧 · ${r.clusteredIdentityLabel ? `已归入 ${r.clusteredIdentityLabel}` : "未归入身份"}`
+                              : `持续 ${formatDuration(r.durationSec)}`}
                         </div>
                       </div>
                       <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -824,8 +946,12 @@ export default function SearchPage() {
               }
               overlaySourceId={
                 selectedResult.identityType === "event"
-                  ? selectedResult.id
-                  : selectedResult.appearanceId ?? selectedResult.id
+                  ? selectedResult.raw
+                    ? selectedResult.eventId ?? selectedResult.id
+                    : selectedResult.id
+                  : selectedResult.raw
+                    ? 0
+                    : selectedResult.appearanceId ?? selectedResult.id
               }
               onClose={() => setSelectedResult(null)}
             />

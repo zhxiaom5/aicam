@@ -6,11 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import SettingsPage from "./Settings";
 
 const apiMocks = vi.hoisted(() => ({
+  deleteCamera: vi.fn().mockResolvedValue({ status: "ok" }),
+  getCameras: vi.fn().mockResolvedValue([]),
   saveSettings: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock("../lib/api", () => ({
-  getCameras: vi.fn().mockResolvedValue([]),
+  deleteCamera: apiMocks.deleteCamera,
+  getCameras: apiMocks.getCameras,
   getGPUDevices: vi.fn().mockResolvedValue({
     recommendedBackend: "nvidia_cuda",
     recommendedDeviceId: "1",
@@ -86,6 +89,8 @@ describe("SettingsPage", () => {
     expect(screen.getByText("危险区域进入置信度阈值")).toBeTruthy();
     expect(screen.getByText("跌倒/躺倒纵横比阈值")).toBeTruthy();
     expect(screen.getByText("陌生人靠近儿童距离比例阈值")).toBeTruthy();
+    expect(screen.getByText("危险事件最少命中帧数")).toBeTruthy();
+    expect(screen.getByText("跌倒/躺倒最短持续秒数")).toBeTruthy();
     expect(screen.getByText("身份分类管理")).toBeTruthy();
     expect(screen.getByText("推理后端")).toBeTruthy();
     expect(screen.getByDisplayValue("自动检测")).toBeTruthy();
@@ -116,6 +121,10 @@ describe("SettingsPage", () => {
           child_alone_confidence: 0.8,
           stranger_near_child_distance_ratio: 0.15,
           stranger_near_child_confidence: 0.7,
+          danger_min_event_frames: 2,
+          danger_fall_min_duration_sec: 3,
+          danger_zone_min_duration_sec: 1,
+          danger_still_min_duration_sec: 60,
           inference_backend_mode: "auto",
           inference_gpu_device_id: "",
           identity_categories: expect.arrayContaining([
@@ -123,6 +132,48 @@ describe("SettingsPage", () => {
           ]),
         }),
       );
+    });
+  });
+
+  it("deletes a camera only after confirming the AiCam-only cleanup warning", async () => {
+    apiMocks.getCameras.mockResolvedValueOnce([
+      { id: 9, rootId: 1, name: "客厅摄像头", enabled: true },
+    ]);
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("客厅摄像头")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("删除"));
+
+    expect(screen.getByText("确认删除摄像头")).toBeTruthy();
+    expect(screen.getByText(/不会删除录像目录中的真实视频文件/)).toBeTruthy();
+
+    fireEvent.click(screen.getByText("确认删除"));
+
+    await waitFor(() => {
+      expect(apiMocks.deleteCamera).toHaveBeenCalledWith(9);
+    });
+    await waitFor(() => {
+      expect(apiMocks.getCameras).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("shows the real delete error when camera removal fails", async () => {
+    apiMocks.getCameras.mockResolvedValueOnce([
+      { id: 10, rootId: 1, name: "正在分析摄像头", enabled: true },
+    ]);
+    apiMocks.deleteCamera.mockRejectedValueOnce(new Error("该摄像头正在分析中，稍后再删"));
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("正在分析摄像头")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("删除"));
+    fireEvent.click(screen.getByText("确认删除"));
+
+    await waitFor(() => {
+      expect(screen.getByText("该摄像头正在分析中，稍后再删")).toBeTruthy();
     });
   });
 });

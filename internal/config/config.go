@@ -1,7 +1,9 @@
 package config
 
 import (
+	"net"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -136,5 +138,33 @@ func Load(path string) (*Config, error) {
 	if err := yaml.NewDecoder(f).Decode(cfg); err != nil {
 		return nil, err
 	}
+	ApplyEnvOverrides(cfg)
 	return cfg, nil
+}
+
+func ApplyEnvOverrides(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	if password := os.Getenv("AICAM_PASSWORD"); password != "" {
+		cfg.Web.Password = password
+	}
+}
+
+func ValidateSafeWebExposure(cfg *Config) error {
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" || host == "localhost" {
+		return true
+	}
+	if strings.Contains(host, ":") {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

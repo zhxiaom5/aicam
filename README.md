@@ -48,7 +48,7 @@ docker compose -f docker-compose.nas-cuda.yml build
 # 验证容器内 CUDA / ONNX Runtime
 docker compose -f docker-compose.nas-cuda.yml run --rm aicam python3 scripts/check_cuda_runtime.py
 
-# 启动服务
+# 启动服务（可信局域网内默认无内置密码鉴权）
 docker compose -f docker-compose.nas-cuda.yml up -d
 
 # 导出离线部署包
@@ -60,7 +60,7 @@ CUDA 镜像默认把标准 ONNX 模型、Python 依赖、ffmpeg、CUDA/cuDNN run
 如果不用 compose，也可以一行启动已经构建好的镜像：
 
 ```bash
-docker run -d --name aicam --restart unless-stopped --runtime nvidia -p 8080:8080 -e AICAM_INFERENCE_BACKEND=cuda -e AICAM_CUDA_DEVICE_ID=0 -e AICAM_CONFIG=/app/config/config.yaml -e AICAM_MODEL_DIR=/app/models -e AICAM_OFFLINE=1 -e NVIDIA_VISIBLE_DEVICES=0 -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,video -v /volume1/docker/aicam/config:/app/config -v /volume1/docker/aicam/data:/app/data -v /volume1/disk_for_cam:/videos:ro aicam:cuda
+docker run -d --name aicam --restart unless-stopped --runtime nvidia -p 9087:8080 -e AICAM_INFERENCE_BACKEND=cuda -e AICAM_CUDA_DEVICE_ID=0 -e AICAM_CONFIG=/app/config/config.yaml -e AICAM_MODEL_DIR=/app/models -e AICAM_OFFLINE=1 -e NVIDIA_VISIBLE_DEVICES=0 -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,video -v /volume1/docker/aicam/config:/app/config -v /volume1/docker/aicam/data:/app/data -v /volume1/disk_for_cam/@TimeLapse:/videos:ro aicam:cuda
 ```
 
 默认挂载：
@@ -68,10 +68,12 @@ docker run -d --name aicam --restart unless-stopped --runtime nvidia -p 8080:808
 ```text
 /volume1/docker/aicam/config -> /app/config
 /volume1/docker/aicam/data   -> /app/data
-/volume1/disk_for_cam        -> /videos:ro
+/volume1/disk_for_cam/@TimeLapse -> /videos:ro
 ```
 
-首次启动时如果 `/volume1/docker/aicam/config/config.yaml` 不存在，容器会自动生成 NAS CUDA 默认配置：Web 监听 `0.0.0.0:8080`，录像目录为 `/videos`，推理后端为 CUDA。
+首次启动时如果 `/volume1/docker/aicam/config/config.yaml` 不存在，容器会自动生成 NAS CUDA 默认配置：Web 监听 `0.0.0.0:8080`，录像目录为 `/videos`，推理后端为 CUDA。当前部署默认面向可信局域网，Web/API 不启用密码鉴权。
+
+CUDA 镜像入口会在启动前运行 `scripts/check_cuda_runtime.py`。如果 ONNX Runtime CUDA provider 不可用，容器会 fail-fast，避免 Web 页面显示“已启动”但实际只能产出空检测。
 
 CUDA 部署成功后，`/api/system/inference-status` 应显示 `mode=cuda`、`gpu=true`，模型 provider 首项为 `CUDAExecutionProvider`。
 

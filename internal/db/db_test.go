@@ -1,7 +1,10 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -36,6 +39,87 @@ func TestOpenInMemory(t *testing.T) {
 	}
 	if !hasPerformance {
 		t.Fatalf("expected analysis_tasks.performance_json column to exist")
+	}
+}
+
+func TestMigrateOldDatabaseAddsReviewColumnsBeforeIndexes(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open seed db: %v", err)
+	}
+	if _, err := conn.Exec(`
+		CREATE TABLE cameras (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+		CREATE TABLE video_files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			camera_id INTEGER NOT NULL,
+			file_path TEXT NOT NULL,
+			file_name TEXT NOT NULL
+		);
+		CREATE TABLE events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			camera_id INTEGER NOT NULL,
+			event_type TEXT NOT NULL,
+			severity TEXT DEFAULT 'low',
+			start_time TEXT
+		);
+		CREATE TABLE analysis_tasks (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			video_file_id INTEGER NOT NULL,
+			task_type TEXT DEFAULT 'analyze',
+			status TEXT DEFAULT 'pending'
+		);
+		INSERT INTO cameras (id, name) VALUES (1, 'cam');
+		INSERT INTO video_files (camera_id, file_path, file_name) VALUES (1, '/videos/a.mp4', 'a.mp4');
+		INSERT INTO video_files (camera_id, file_path, file_name) VALUES (1, '/videos/a.mp4', 'a.mp4');
+		INSERT INTO events (camera_id, event_type, severity, start_time) VALUES (1, 'fall', 'medium', '2026-06-17T00:00:00Z');
+		INSERT INTO analysis_tasks (video_file_id, task_type, status) VALUES (1, 'analyze', 'pending');
+		INSERT INTO analysis_tasks (video_file_id, task_type, status) VALUES (2, 'analyze', 'pending');
+	`); err != nil {
+		t.Fatalf("seed old db: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close seed db: %v", err)
+	}
+
+	migrated, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open migrated db: %v", err)
+	}
+	defer migrated.Close()
+
+	hasVideoFileID, err := migrated.hasColumn("events", "video_file_id")
+	if err != nil {
+		t.Fatalf("check events.video_file_id: %v", err)
+	}
+	if !hasVideoFileID {
+		t.Fatalf("expected events.video_file_id to be added")
+	}
+	var duplicates int
+	if err := migrated.conn.QueryRow(`
+		SELECT COUNT(*)
+		FROM (
+			SELECT camera_id, file_path, COUNT(*) AS c
+			FROM video_files
+			GROUP BY camera_id, file_path
+			HAVING c > 1
+		)
+	`).Scan(&duplicates); err != nil {
+		t.Fatalf("count duplicate videos: %v", err)
+	}
+	if duplicates != 0 {
+		t.Fatalf("expected duplicate video_files to be cleaned before unique index")
+	}
+	var activeTasks int
+	if err := migrated.conn.QueryRow(`
+		SELECT COUNT(*)
+		FROM analysis_tasks
+		WHERE video_file_id = 1 AND task_type = 'analyze' AND status IN ('pending', 'processing')
+	`).Scan(&activeTasks); err != nil {
+		t.Fatalf("count active tasks: %v", err)
+	}
+	if activeTasks != 1 {
+		t.Fatalf("expected duplicate active tasks to be deduped after video remap, got %d", activeTasks)
 	}
 }
 
@@ -381,7 +465,7 @@ func TestReclusterFacesForVideoCreatesSinglePersonForSimilarSamples(t *testing.T
 	}
 }
 
-func TestReclusterFacesForVideoSkipsClustersBelowMinimumSamples(t *testing.T) {
+func TestReclusterFacesForVideoCreatesCandidateForSparseSamples(t *testing.T) {
 	db := mustOpen(t)
 	defer db.Close()
 
@@ -413,15 +497,18 @@ func TestReclusterFacesForVideoSkipsClustersBelowMinimumSamples(t *testing.T) {
 		t.Fatalf("ReclusterFacesForVideo: %v", err)
 	}
 
-	var personCount, assigned int
+	var personCount, assigned, appearances int
 	if err := db.conn.QueryRow("SELECT COUNT(*) FROM persons").Scan(&personCount); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.conn.QueryRow("SELECT COUNT(*) FROM detections WHERE detection_type='face' AND person_id IS NOT NULL").Scan(&assigned); err != nil {
 		t.Fatal(err)
 	}
-	if personCount != 0 || assigned != 0 {
-		t.Fatalf("expected sparse faces to remain unassigned, got persons=%d assigned=%d", personCount, assigned)
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM identity_appearances WHERE identity_type='face'").Scan(&appearances); err != nil {
+		t.Fatal(err)
+	}
+	if personCount != 1 || assigned != 2 || appearances != 1 {
+		t.Fatalf("expected sparse faces to create a manageable candidate, got persons=%d assigned=%d appearances=%d", personCount, assigned, appearances)
 	}
 }
 
@@ -522,7 +609,7 @@ func TestReclusterBodiesForVideoCreatesSingleIdentityForSimilarSamples(t *testin
 	}
 }
 
-func TestReclusterBodiesForVideoSkipsClustersBelowMinimumSamples(t *testing.T) {
+func TestReclusterBodiesForVideoCreatesCandidateForSparseSamples(t *testing.T) {
 	db := mustOpen(t)
 	defer db.Close()
 
@@ -554,15 +641,18 @@ func TestReclusterBodiesForVideoSkipsClustersBelowMinimumSamples(t *testing.T) {
 		t.Fatalf("ReclusterBodiesForVideo: %v", err)
 	}
 
-	var bodyCount, assigned int
+	var bodyCount, assigned, appearances int
 	if err := db.conn.QueryRow("SELECT COUNT(*) FROM body_identities").Scan(&bodyCount); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.conn.QueryRow("SELECT COUNT(*) FROM detections WHERE detection_type='person' AND body_identity_id IS NOT NULL").Scan(&assigned); err != nil {
 		t.Fatal(err)
 	}
-	if bodyCount != 0 || assigned != 0 {
-		t.Fatalf("expected sparse bodies to remain unassigned, got bodies=%d assigned=%d", bodyCount, assigned)
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM identity_appearances WHERE identity_type='body'").Scan(&appearances); err != nil {
+		t.Fatal(err)
+	}
+	if bodyCount != 1 || assigned != 2 || appearances != 1 {
+		t.Fatalf("expected sparse bodies to create a manageable candidate, got bodies=%d assigned=%d appearances=%d", bodyCount, assigned, appearances)
 	}
 }
 
@@ -570,9 +660,14 @@ func TestAnalysisTasks(t *testing.T) {
 	db := mustOpen(t)
 	defer db.Close()
 
-	cam, _ := db.FindOrCreateCamera(1, "test-cam", "/tmp/root/test-cam")
+	cam, err := db.FindOrCreateCamera(1, "test-cam", "/tmp/root/test-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
 	vf := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/task.mp4", FileName: "task.mp4", Status: "pending"}
-	db.InsertVideoFile(vf)
+	if err := db.InsertVideoFile(vf); err != nil {
+		t.Fatalf("InsertVideoFile: %v", err)
+	}
 
 	// Insert task
 	if err := db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
@@ -589,8 +684,13 @@ func TestAnalysisTasks(t *testing.T) {
 	}
 
 	// Update task status
-	db.UpdateAnalysisTaskStatus(tasks[0].ID, "done", "")
-	tasks2, _ := db.GetAnalysisTasksByStatus("pending")
+	if err := db.UpdateAnalysisTaskStatus(tasks[0].ID, "done", ""); err != nil {
+		t.Fatalf("UpdateAnalysisTaskStatus: %v", err)
+	}
+	tasks2, err := db.GetAnalysisTasksByStatus("pending")
+	if err != nil {
+		t.Fatalf("GetAnalysisTasksByStatus after update: %v", err)
+	}
 	if len(tasks2) != 0 {
 		t.Errorf("expected 0 pending tasks after marking done")
 	}
@@ -1099,7 +1199,9 @@ func TestResetInterruptedAnalysisTasks(t *testing.T) {
 	if err := db.conn.QueryRow("SELECT id FROM analysis_tasks WHERE video_file_id = ?", vf.ID).Scan(&taskID); err != nil {
 		t.Fatalf("query task id: %v", err)
 	}
-	db.UpdateAnalysisTaskStatus(taskID, "processing", "")
+	if err := db.UpdateAnalysisTaskStatus(taskID, "processing", ""); err != nil {
+		t.Fatalf("UpdateAnalysisTaskStatus: %v", err)
+	}
 
 	for i := 0; i < 2; i++ {
 		if err := db.InsertDetection(&Detection{
@@ -1113,6 +1215,19 @@ func TestResetInterruptedAnalysisTasks(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("InsertDetection: %v", err)
 		}
+	}
+	if err := db.InsertEvent(&Event{
+		VideoFileID:  vf.ID,
+		CameraID:     cam.ID,
+		EventType:    "fall",
+		Severity:     "medium",
+		StartTime:    "2026-04-01T19:36:44Z",
+		EndTime:      "2026-04-01T19:36:45Z",
+		DetectionIDs: "[]",
+		BBox:         "[0,0,10,10]",
+		Confidence:   0.8,
+	}); err != nil {
+		t.Fatalf("InsertEvent: %v", err)
 	}
 
 	resetCount, err := db.ResetInterruptedAnalysisTasks()
@@ -1148,6 +1263,280 @@ func TestResetInterruptedAnalysisTasks(t *testing.T) {
 	}
 	if detections != 0 {
 		t.Fatalf("expected partial detections to be cleared, got %d", detections)
+	}
+	var events int
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM events WHERE video_file_id = ?", vf.ID).Scan(&events); err != nil {
+		t.Fatalf("count events after reset: %v", err)
+	}
+	if events != 0 {
+		t.Fatalf("expected partial events to be cleared, got %d", events)
+	}
+}
+
+func TestDeleteCameraCascadeRemovesOnlyAiCamData(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	tmpDir := t.TempDir()
+	targetVideo := filepath.Join(tmpDir, "target.mp4")
+	otherVideo := filepath.Join(tmpDir, "other.mp4")
+	if err := os.WriteFile(targetVideo, []byte("target-video"), 0644); err != nil {
+		t.Fatalf("write target video: %v", err)
+	}
+	if err := os.WriteFile(otherVideo, []byte("other-video"), 0644); err != nil {
+		t.Fatalf("write other video: %v", err)
+	}
+
+	if _, err := db.conn.Exec(`
+		INSERT INTO cameras (id, root_id, name, source_path, ss_camera_id, enabled, config) VALUES
+			(1, 1, '删除摄像头', '/videos/delete', 0, 1, '{}'),
+			(2, 1, '保留摄像头', '/videos/keep', 0, 1, '{}');
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status) VALUES
+			(11, 1, 1, ?, 'target.mp4', '2026-06-17T10:00:00Z', 60, 12, 'done'),
+			(21, 1, 2, ?, 'other.mp4', '2026-06-17T11:00:00Z', 60, 11, 'done');
+		INSERT INTO analysis_tasks (id, video_file_id, task_type, status) VALUES
+			(101, 11, 'analyze', 'done'),
+			(201, 21, 'analyze', 'done');
+		INSERT INTO persons (id, label, category, face_count, is_merged) VALUES
+			(1, '只属于删除摄像头的人脸', 'unknown', 1, 0),
+			(2, '跨摄像头人脸', 'family', 2, 0);
+		INSERT INTO body_identities (id, label, category, appearance_count, link_status, is_merged) VALUES
+			(1, '只属于删除摄像头的人形', 'unknown', 1, 'unlinked', 0),
+			(2, '跨摄像头人形', 'family', 2, 'unlinked', 0);
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, confidence, person_id, body_identity_id) VALUES
+			(1001, 11, 1, '2026-06-17T10:00:01Z', 1, 'face', 0.9, 1, NULL),
+			(1002, 11, 1, '2026-06-17T10:00:02Z', 2, 'face', 0.9, 2, NULL),
+			(1003, 11, 1, '2026-06-17T10:00:03Z', 3, 'person', 0.8, NULL, 1),
+			(1004, 11, 1, '2026-06-17T10:00:04Z', 4, 'person', 0.8, NULL, 2),
+			(2001, 21, 2, '2026-06-17T11:00:01Z', 1, 'face', 0.9, 2, NULL),
+			(2002, 21, 2, '2026-06-17T11:00:02Z', 2, 'person', 0.8, NULL, 2);
+		INSERT INTO identity_appearances (id, identity_type, person_id, body_identity_id, video_file_id, camera_id, start_time, end_time, start_offset_sec, end_offset_sec, detection_count) VALUES
+			(301, 'face', 1, NULL, 11, 1, '2026-06-17T10:00:01Z', '2026-06-17T10:00:02Z', 1, 2, 1),
+			(302, 'face', 2, NULL, 11, 1, '2026-06-17T10:00:02Z', '2026-06-17T10:00:03Z', 2, 3, 1),
+			(303, 'body', NULL, 1, 11, 1, '2026-06-17T10:00:03Z', '2026-06-17T10:00:04Z', 3, 4, 1),
+			(304, 'body', NULL, 2, 11, 1, '2026-06-17T10:00:04Z', '2026-06-17T10:00:05Z', 4, 5, 1),
+			(401, 'face', 2, NULL, 21, 2, '2026-06-17T11:00:01Z', '2026-06-17T11:00:02Z', 1, 2, 1),
+			(402, 'body', NULL, 2, 21, 2, '2026-06-17T11:00:02Z', '2026-06-17T11:00:03Z', 2, 3, 1);
+		INSERT INTO events (id, video_file_id, camera_id, event_type, severity, start_time, end_time, detection_ids, confidence) VALUES
+			(501, 11, 1, 'fall', 'medium', '2026-06-17T10:00:03Z', '2026-06-17T10:00:04Z', '[1003]', 0.8),
+			(502, 21, 2, 'fall', 'medium', '2026-06-17T11:00:02Z', '2026-06-17T11:00:03Z', '[2002]', 0.8);
+		INSERT INTO summaries (id, date, camera_id, content) VALUES
+			(601, '2026-06-17', 1, '{}'),
+			(602, '2026-06-17', 2, '{}'),
+			(603, '2026-06-17', NULL, '{}')`,
+		targetVideo, otherVideo); err != nil {
+		t.Fatalf("seed delete camera data: %v", err)
+	}
+
+	result, err := db.DeleteCameraCascade(1)
+	if err != nil {
+		t.Fatalf("DeleteCameraCascade: %v", err)
+	}
+	if result.VideoFiles != 1 || result.Tasks != 1 || result.Detections != 4 || result.Appearances != 4 || result.Events != 1 || result.Summaries != 2 {
+		t.Fatalf("unexpected delete result: %+v", result)
+	}
+	if result.OrphanPersons != 1 || result.OrphanBodies != 1 {
+		t.Fatalf("expected one orphan face and body identity removed, got %+v", result)
+	}
+	if _, err := os.Stat(targetVideo); err != nil {
+		t.Fatalf("real target video should not be deleted: %v", err)
+	}
+	if _, err := os.Stat(otherVideo); err != nil {
+		t.Fatalf("real other video should not be deleted: %v", err)
+	}
+
+	for table, query := range map[string]string{
+		"cameras":              "SELECT COUNT(*) FROM cameras WHERE id = 1",
+		"video_files":          "SELECT COUNT(*) FROM video_files WHERE camera_id = 1",
+		"analysis_tasks":       "SELECT COUNT(*) FROM analysis_tasks WHERE video_file_id = 11",
+		"detections":           "SELECT COUNT(*) FROM detections WHERE camera_id = 1 OR video_file_id = 11",
+		"identity_appearances": "SELECT COUNT(*) FROM identity_appearances WHERE camera_id = 1 OR video_file_id = 11",
+		"events":               "SELECT COUNT(*) FROM events WHERE camera_id = 1 OR video_file_id = 11",
+		"summaries":            "SELECT COUNT(*) FROM summaries WHERE camera_id = 1 OR camera_id IS NULL",
+		"orphan_person":        "SELECT COUNT(*) FROM persons WHERE id = 1",
+		"orphan_body":          "SELECT COUNT(*) FROM body_identities WHERE id = 1",
+	} {
+		var count int
+		if err := db.conn.QueryRow(query).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("expected %s cleared, got %d", table, count)
+		}
+	}
+
+	var keptVideos, keptEvents, keptSummaries, keptPersonCount, keptBodyCount int
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM video_files WHERE camera_id = 2").Scan(&keptVideos); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM events WHERE camera_id = 2").Scan(&keptEvents); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM summaries WHERE camera_id = 2").Scan(&keptSummaries); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.conn.QueryRow("SELECT face_count FROM persons WHERE id = 2").Scan(&keptPersonCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.conn.QueryRow("SELECT appearance_count FROM body_identities WHERE id = 2").Scan(&keptBodyCount); err != nil {
+		t.Fatal(err)
+	}
+	if keptVideos != 1 || keptEvents != 1 || keptSummaries != 1 || keptPersonCount != 1 || keptBodyCount != 1 {
+		t.Fatalf("kept camera data/counts changed unexpectedly: videos=%d events=%d summaries=%d face=%d body=%d", keptVideos, keptEvents, keptSummaries, keptPersonCount, keptBodyCount)
+	}
+}
+
+func TestDeleteCameraCascadeRejectsProcessingTasks(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	if _, err := db.conn.Exec(`
+		INSERT INTO cameras (id, root_id, name, source_path, ss_camera_id, enabled, config)
+		VALUES (1, 1, '正在分析摄像头', '/videos/processing', 0, 1, '{}');
+		INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+		VALUES (11, 1, 1, '/tmp/processing.mp4', 'processing.mp4', '2026-06-17T10:00:00Z', 60, 12, 'processing');
+		INSERT INTO analysis_tasks (id, video_file_id, task_type, status)
+		VALUES (101, 11, 'analyze', 'processing');
+		INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, confidence)
+		VALUES (1001, 11, 1, '2026-06-17T10:00:01Z', 1, 'face', 0.9)`); err != nil {
+		t.Fatalf("seed processing camera data: %v", err)
+	}
+
+	_, err := db.DeleteCameraCascade(1)
+	if err == nil {
+		t.Fatal("expected processing camera delete to fail")
+	}
+	if !errors.Is(err, ErrCameraHasProcessingTasks) {
+		t.Fatalf("expected ErrCameraHasProcessingTasks, got %v", err)
+	}
+	for table, query := range map[string]string{
+		"cameras":        "SELECT COUNT(*) FROM cameras WHERE id = 1",
+		"video_files":    "SELECT COUNT(*) FROM video_files WHERE camera_id = 1",
+		"analysis_tasks": "SELECT COUNT(*) FROM analysis_tasks WHERE video_file_id = 11",
+		"detections":     "SELECT COUNT(*) FROM detections WHERE video_file_id = 11",
+	} {
+		var count int
+		if err := db.conn.QueryRow(query).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Fatalf("expected %s unchanged, got %d", table, count)
+		}
+	}
+}
+
+func TestInsertVideoFileIsIdempotentPerCameraPath(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	cam, err := db.FindOrCreateCamera(1, "idempotent-cam", "/tmp/root/idempotent-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
+	first := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/same.mp4", FileName: "same.mp4", StartTime: "2026-06-17T00:00:00Z", Status: "pending"}
+	second := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/same.mp4", FileName: "same.mp4", StartTime: "2026-06-17T00:00:00Z", Status: "pending"}
+	if err := db.InsertVideoFile(first); err != nil {
+		t.Fatalf("InsertVideoFile first: %v", err)
+	}
+	if err := db.InsertVideoFile(second); err != nil {
+		t.Fatalf("InsertVideoFile second: %v", err)
+	}
+	if first.ID != second.ID {
+		t.Fatalf("expected same video id, got %d and %d", first.ID, second.ID)
+	}
+	var count int
+	if err := db.conn.QueryRow("SELECT COUNT(*) FROM video_files WHERE camera_id = ? AND file_path = ?", cam.ID, "/tmp/same.mp4").Scan(&count); err != nil {
+		t.Fatalf("count videos: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected one video file, got %d", count)
+	}
+	created, err := db.EnsureAnalysisTask(first.ID, "analyze")
+	if err != nil || !created {
+		t.Fatalf("EnsureAnalysisTask first created=%v err=%v", created, err)
+	}
+	created, err = db.EnsureAnalysisTask(second.ID, "analyze")
+	if err != nil {
+		t.Fatalf("EnsureAnalysisTask second: %v", err)
+	}
+	if created {
+		t.Fatalf("expected duplicate active task to be ignored")
+	}
+}
+
+func TestEventStoresVideoFileID(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	cam, err := db.FindOrCreateCamera(1, "event-cam", "/tmp/root/event-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
+	vf := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/event.mp4", FileName: "event.mp4", StartTime: "2026-06-17T10:00:00Z", DurationSec: 120, Status: "done"}
+	if err := db.InsertVideoFile(vf); err != nil {
+		t.Fatalf("InsertVideoFile: %v", err)
+	}
+	if err := db.InsertEvent(&Event{
+		VideoFileID: vf.ID,
+		CameraID:    cam.ID,
+		EventType:   "fall",
+		Severity:    "medium",
+		StartTime:   "2026-06-17T10:00:07Z",
+		EndTime:     "2026-06-17T10:00:08Z",
+		BBox:        "[1,2,3,4]",
+		Confidence:  0.77,
+	}); err != nil {
+		t.Fatalf("InsertEvent: %v", err)
+	}
+	events, err := db.GetEvents("fall", "", cam.ID, "2026-06-17", "2026-06-17", nil)
+	if err != nil {
+		t.Fatalf("GetEvents: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected one event, got %d", len(events))
+	}
+	if events[0].VideoFileID != vf.ID || events[0].FileName != "event.mp4" || events[0].StartOffsetSec != 7 {
+		t.Fatalf("event video context mismatch: %+v", events[0])
+	}
+}
+
+func TestClaimNextPendingTaskIsAtomic(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	cam, err := db.FindOrCreateCamera(1, "claim-cam", "/tmp/root/claim-cam")
+	if err != nil {
+		t.Fatalf("FindOrCreateCamera: %v", err)
+	}
+	vf := &VideoFile{CameraID: cam.ID, FilePath: "/tmp/claim.mp4", FileName: "claim.mp4", StartTime: "2026-06-17T00:00:00Z", Status: "pending"}
+	if err := db.InsertVideoFile(vf); err != nil {
+		t.Fatalf("InsertVideoFile: %v", err)
+	}
+	if err := db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
+		t.Fatalf("InsertAnalysisTask: %v", err)
+	}
+	first, err := db.ClaimNextPendingTask()
+	if err != nil {
+		t.Fatalf("ClaimNextPendingTask first: %v", err)
+	}
+	if first == nil || first.VideoFileID != vf.ID || first.Status != "processing" {
+		t.Fatalf("unexpected first claim: %+v", first)
+	}
+	second, err := db.ClaimNextPendingTask()
+	if err != nil {
+		t.Fatalf("ClaimNextPendingTask second: %v", err)
+	}
+	if second != nil {
+		t.Fatalf("expected no second claim, got %+v", second)
+	}
+}
+
+func TestUpdateAnalysisTaskStatusReturnsNoRows(t *testing.T) {
+	db := mustOpen(t)
+	defer db.Close()
+
+	if err := db.UpdateAnalysisTaskStatus(999999, "done", ""); err == nil {
+		t.Fatal("expected error for missing analysis task")
 	}
 }
 

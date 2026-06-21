@@ -2,9 +2,12 @@ version: '3.8'
 services:
   aicam:
     build: .
+    environment:
+      AICAM_CONFIG: /app/config.yaml
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/app/data
-      - /Users/ted/mnt/disk_for_cam/@TimeLapse:/surveillance:ro
+      - ./deploy/local-docker/config.yaml:/app/config.yaml:ro
+      - /volume1/disk_for_cam/@TimeLapse:/videos:ro
     restart: unless-stopped

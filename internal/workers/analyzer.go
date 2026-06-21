@@ -254,6 +254,10 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 		ChildAloneConfidence:           dangerSettings.ChildAloneConfidence,
 		StrangerNearChildDistanceRatio: dangerSettings.StrangerNearChildDistanceRatio,
 		StrangerNearChildConfidence:    dangerSettings.StrangerNearChildConfidence,
+		DangerMinEventFrames:           dangerSettings.DangerMinEventFrames,
+		DangerFallMinDurationSec:       dangerSettings.DangerFallMinDurationSec,
+		DangerZoneMinDurationSec:       dangerSettings.DangerZoneMinDurationSec,
+		DangerStillMinDurationSec:      dangerSettings.DangerStillMinDurationSec,
 	})
 	settings, _ := a.db.GetSettings()
 	frameIntervalSec := frameIntervalSetting(settings, a.fps)
@@ -409,6 +413,16 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 		log.Printf("  recluster faces: %v", err)
 	}
 	perf.addStage("recluster_ms", time.Since(reclusterStart))
+
+	ruleStart := time.Now()
+	eventCount, err := a.evaluateAndInsertDangerEvents(vf)
+	if err != nil {
+		log.Printf("  danger rule aggregation: %v", err)
+	} else {
+		perf.summary.Events = eventCount
+	}
+	perf.addStage("rule_engine_ms", time.Since(ruleStart))
+
 	if err := a.db.CompleteVideoFileAnalysis(vf.ID, frameCount, processedOffset); err != nil {
 		log.Printf("  update video completion: %v", err)
 	}
@@ -728,41 +742,208 @@ func (a *Analyzer) prepareDetectedFrame(vf *db.VideoFile, item frameWorkItem, re
 }
 
 func (a *Analyzer) insertPreparedFrame(vf *db.VideoFile, frame *preparedFrame, perf *performanceCollector) {
-	ruleStart := time.Now()
-	for _, event := range a.ruleEngine.Evaluate(1280, 720, frame.PersonResults, frame.FaceResults, frame.PoseResults, map[int]string{}) {
-		snapshotPath := ""
-		thumbStart := time.Now()
-		if savedPath, saveErr := a.saveThumbnail("event", frame.Item.JPEGData); saveErr == nil {
-			snapshotPath = savedPath
-		}
-		perf.addStage("thumbnail_write_ms", time.Since(thumbStart))
-		eventBBox := "[]"
-		if event.HasBBox {
-			if bboxJSON, err := json.Marshal(event.BBox); err == nil {
-				eventBBox = string(bboxJSON)
-			}
-		}
-		if err := a.db.InsertEvent(&db.Event{
-			CameraID:     vf.CameraID,
-			EventType:    event.EventType,
-			Severity:     event.Severity,
-			StartTime:    frame.Timestamp,
-			EndTime:      frame.Timestamp,
-			BBox:         eventBBox,
-			Confidence:   event.Confidence,
-			SnapshotPath: snapshotPath,
-		}); err != nil {
-			log.Printf("  insert event: %v", err)
-		}
-		perf.summary.Events++
-	}
-	perf.addStage("rule_engine_ms", time.Since(ruleStart))
-
 	dbStart := time.Now()
 	if err := a.db.InsertDetections(frame.Detections); err != nil {
 		log.Printf("  insert detections: %v", err)
 	}
 	perf.addStage("db_write_ms", time.Since(dbStart))
+}
+
+func (a *Analyzer) evaluateAndInsertDangerEvents(vf *db.VideoFile) (int, error) {
+	if err := a.db.DeleteEventsForVideo(vf.ID); err != nil {
+		return 0, err
+	}
+	observations, err := a.db.GetDangerObservationsForVideo(vf.ID)
+	if err != nil {
+		return 0, err
+	}
+	frames := dangerFramesFromDB(observations)
+	if len(frames) == 0 {
+		return 0, nil
+	}
+	zones, err := a.cameraDangerZones()
+	if err != nil {
+		log.Printf("  load camera danger zones: %v", err)
+	}
+	a.ruleEngine = engine.NewRuleEngine(zones)
+	dangerSettings := a.db.GetDangerRuleSettings()
+	a.ruleEngine.SetSettings(engine.RuleSettings{
+		DangerZoneConfidence:           dangerSettings.DangerZoneConfidence,
+		FallAspectRatioThreshold:       dangerSettings.FallAspectRatioThreshold,
+		FallConfidence:                 dangerSettings.FallConfidence,
+		ChildAloneConfidence:           dangerSettings.ChildAloneConfidence,
+		StrangerNearChildDistanceRatio: dangerSettings.StrangerNearChildDistanceRatio,
+		StrangerNearChildConfidence:    dangerSettings.StrangerNearChildConfidence,
+		DangerMinEventFrames:           dangerSettings.DangerMinEventFrames,
+		DangerFallMinDurationSec:       dangerSettings.DangerFallMinDurationSec,
+		DangerZoneMinDurationSec:       dangerSettings.DangerZoneMinDurationSec,
+		DangerStillMinDurationSec:      dangerSettings.DangerStillMinDurationSec,
+	})
+	events := a.ruleEngine.EvaluateVideo(engine.VideoEvaluation{
+		VideoFileID: vf.ID,
+		CameraID:    vf.CameraID,
+		FrameWidth:  1280,
+		FrameHeight: 720,
+		Frames:      frames,
+	})
+	for _, candidate := range events {
+		bboxJSON := "[]"
+		if candidate.HasBBox {
+			if encoded, err := json.Marshal(candidate.BBox); err == nil {
+				bboxJSON = string(encoded)
+			}
+		}
+		idsJSON := "[]"
+		if len(candidate.DetectionIDs) > 0 {
+			if encoded, err := json.Marshal(candidate.DetectionIDs); err == nil {
+				idsJSON = string(encoded)
+			}
+		}
+		if err := a.db.InsertEvent(&db.Event{
+			VideoFileID:  vf.ID,
+			CameraID:     vf.CameraID,
+			EventType:    candidate.EventType,
+			Severity:     candidate.Severity,
+			StartTime:    candidate.StartTime,
+			EndTime:      candidate.EndTime,
+			DetectionIDs: idsJSON,
+			BBox:         bboxJSON,
+			Confidence:   candidate.Confidence,
+			SnapshotPath: bestSnapshotPath(observations, candidate.DetectionIDs),
+			EvidenceJSON: candidate.EvidenceJSON,
+			ReviewStatus: candidate.ReviewStatus,
+			RuleVersion:  candidate.RuleVersion,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(events), nil
+}
+
+func dangerFramesFromDB(observations []db.DangerObservation) []engine.FrameObservation {
+	byOffset := map[float64]*engine.FrameObservation{}
+	offsets := make([]float64, 0)
+	for _, obs := range observations {
+		frame, ok := byOffset[obs.FrameOffsetSec]
+		if !ok {
+			frame = &engine.FrameObservation{
+				OffsetSec: obs.FrameOffsetSec,
+				Timestamp: obs.Timestamp,
+			}
+			byOffset[obs.FrameOffsetSec] = frame
+			offsets = append(offsets, obs.FrameOffsetSec)
+		}
+		var bbox [4]float64
+		if err := json.Unmarshal([]byte(obs.BBox), &bbox); err != nil {
+			continue
+		}
+		frame.Persons = append(frame.Persons, engine.PersonObservation{
+			DetectionID:    obs.DetectionID,
+			PersonID:       obs.LinkedPersonID,
+			BodyIdentityID: obs.BodyIdentityID,
+			Category:       obs.Category,
+			BBox:           bbox,
+			Confidence:     obs.Confidence,
+		})
+	}
+	sort.Float64s(offsets)
+	frames := make([]engine.FrameObservation, 0, len(offsets))
+	for _, offset := range offsets {
+		frames = append(frames, *byOffset[offset])
+	}
+	return frames
+}
+
+func bestSnapshotPath(observations []db.DangerObservation, detectionIDs []int) string {
+	if len(detectionIDs) == 0 {
+		return ""
+	}
+	allowed := map[int]struct{}{}
+	for _, id := range detectionIDs {
+		allowed[id] = struct{}{}
+	}
+	bestPath := ""
+	bestConfidence := -1.0
+	for _, obs := range observations {
+		if _, ok := allowed[obs.DetectionID]; !ok || obs.ThumbnailPath == "" {
+			continue
+		}
+		if obs.Confidence > bestConfidence {
+			bestConfidence = obs.Confidence
+			bestPath = obs.ThumbnailPath
+		}
+	}
+	return bestPath
+}
+
+func (a *Analyzer) cameraDangerZones() (map[int][]engine.Polygon, error) {
+	cameras, err := a.db.GetCameras()
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[int][]engine.Polygon)
+	for _, camera := range cameras {
+		zones := parseCameraDangerZones(camera.Config)
+		if len(zones) > 0 {
+			result[camera.ID] = zones
+		}
+	}
+	return result, nil
+}
+
+func parseCameraDangerZones(config string) []engine.Polygon {
+	if strings.TrimSpace(config) == "" {
+		return nil
+	}
+	var raw struct {
+		DangerZones []struct {
+			Name    string       `json:"name"`
+			Polygon [][2]float64 `json:"polygon"`
+			Points  [][2]float64 `json:"points"`
+			Type    string       `json:"type"`
+		} `json:"danger_zones"`
+	}
+	if err := json.Unmarshal([]byte(config), &raw); err != nil {
+		return nil
+	}
+	zones := make([]engine.Polygon, 0, len(raw.DangerZones))
+	for _, zone := range raw.DangerZones {
+		points := zone.Polygon
+		if len(points) == 0 {
+			points = zone.Points
+		}
+		if len(points) < 3 {
+			continue
+		}
+		zones = append(zones, engine.Polygon{Name: zone.Name, Points: points})
+	}
+	return zones
+}
+
+func detectionIDsForEventBBox(bbox [4]float64, detections []*db.Detection) []int {
+	ids := []int{}
+	for _, det := range detections {
+		if det == nil || det.ID <= 0 || det.DetectionType != "person" {
+			continue
+		}
+		var detBBox [4]float64
+		if err := json.Unmarshal([]byte(det.BBox), &detBBox); err != nil {
+			continue
+		}
+		if bboxClose(bbox, detBBox, 1.0) {
+			ids = append(ids, det.ID)
+		}
+	}
+	return ids
+}
+
+func bboxClose(a, b [4]float64, tolerance float64) bool {
+	for i := range a {
+		if math.Abs(a[i]-b[i]) > tolerance {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Analyzer) fillBatchEmbeddings(frames []*preparedFrame, perf *performanceCollector) {

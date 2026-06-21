@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -11,6 +12,11 @@ import (
 	"time"
 
 	"github.com/aicam/internal/metrics"
+)
+
+var (
+	ErrCameraNotFound           = errors.New("camera not found")
+	ErrCameraHasProcessingTasks = errors.New("camera has processing analysis tasks")
 )
 
 func normalizeDateRange(dateFrom, dateTo string) (string, string) {
@@ -72,6 +78,260 @@ func (d *Database) GetCameras() ([]Camera, error) {
 		cams = append(cams, c)
 	}
 	return cams, nil
+}
+
+func (d *Database) DeleteCameraCascade(cameraID int) (*DeleteCameraResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM cameras WHERE id = ?", cameraID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if exists == 0 {
+		return nil, ErrCameraNotFound
+	}
+
+	var processingTasks int
+	if err := tx.QueryRow(`
+		SELECT COUNT(*)
+		FROM analysis_tasks t
+		JOIN video_files vf ON vf.id = t.video_file_id
+		WHERE vf.camera_id = ? AND t.status = 'processing'`, cameraID).Scan(&processingTasks); err != nil {
+		return nil, err
+	}
+	if processingTasks > 0 {
+		return nil, ErrCameraHasProcessingTasks
+	}
+
+	videoIDs, err := collectIntsTx(tx, "SELECT id FROM video_files WHERE camera_id = ?", cameraID)
+	if err != nil {
+		return nil, err
+	}
+	summaryDates, err := collectStringsTx(tx, `
+		SELECT DISTINCT substr(start_time, 1, 10)
+		FROM video_files
+		WHERE camera_id = ? AND length(COALESCE(start_time, '')) >= 10`, cameraID)
+	if err != nil {
+		return nil, err
+	}
+	personIDs, err := collectIntsTx(tx, `
+		SELECT DISTINCT person_id FROM detections
+		WHERE camera_id = ? AND person_id IS NOT NULL
+		UNION
+		SELECT DISTINCT person_id FROM identity_appearances
+		WHERE camera_id = ? AND identity_type = 'face' AND person_id IS NOT NULL`, cameraID, cameraID)
+	if err != nil {
+		return nil, err
+	}
+	bodyIDs, err := collectIntsTx(tx, `
+		SELECT DISTINCT body_identity_id FROM detections
+		WHERE camera_id = ? AND body_identity_id IS NOT NULL
+		UNION
+		SELECT DISTINCT body_identity_id FROM identity_appearances
+		WHERE camera_id = ? AND identity_type = 'body' AND body_identity_id IS NOT NULL`, cameraID, cameraID)
+	if err != nil {
+		return nil, err
+	}
+
+	result := &DeleteCameraResult{CameraID: cameraID}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM video_files WHERE camera_id = ?", cameraID).Scan(&result.VideoFiles); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(`
+		SELECT COUNT(*)
+		FROM analysis_tasks t
+		JOIN video_files vf ON vf.id = t.video_file_id
+		WHERE vf.camera_id = ?`, cameraID).Scan(&result.Tasks); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM detections WHERE camera_id = ?", cameraID).Scan(&result.Detections); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM identity_appearances WHERE camera_id = ?", cameraID).Scan(&result.Appearances); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM events WHERE camera_id = ? OR video_file_id IN ("+placeholders(len(videoIDs))+")", append([]interface{}{cameraID}, intsToInterfaces(videoIDs)...)...).Scan(&result.Events); err != nil {
+		return nil, err
+	}
+	if len(summaryDates) > 0 {
+		if err := tx.QueryRow(
+			"SELECT COUNT(*) FROM summaries WHERE camera_id = ? OR (camera_id IS NULL AND date IN ("+placeholders(len(summaryDates))+"))",
+			append([]interface{}{cameraID}, stringsToInterfaces(summaryDates)...)...,
+		).Scan(&result.Summaries); err != nil {
+			return nil, err
+		}
+	} else if err := tx.QueryRow("SELECT COUNT(*) FROM summaries WHERE camera_id = ?", cameraID).Scan(&result.Summaries); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(`
+		DELETE FROM analysis_tasks
+		WHERE video_file_id IN (SELECT id FROM video_files WHERE camera_id = ?)`, cameraID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("DELETE FROM events WHERE camera_id = ?", cameraID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("DELETE FROM identity_appearances WHERE camera_id = ?", cameraID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("DELETE FROM detections WHERE camera_id = ?", cameraID); err != nil {
+		return nil, err
+	}
+	if len(summaryDates) > 0 {
+		if _, err := tx.Exec(
+			"DELETE FROM summaries WHERE camera_id = ? OR (camera_id IS NULL AND date IN ("+placeholders(len(summaryDates))+"))",
+			append([]interface{}{cameraID}, stringsToInterfaces(summaryDates)...)...,
+		); err != nil {
+			return nil, err
+		}
+	} else if _, err := tx.Exec("DELETE FROM summaries WHERE camera_id = ?", cameraID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("DELETE FROM video_files WHERE camera_id = ?", cameraID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("DELETE FROM cameras WHERE id = ?", cameraID); err != nil {
+		return nil, err
+	}
+	if err := d.refreshIdentityAppearanceCountsTx(tx); err != nil {
+		return nil, err
+	}
+	result.OrphanPersons, err = deleteOrphanPersonsTx(tx, personIDs)
+	if err != nil {
+		return nil, err
+	}
+	result.OrphanBodies, err = deleteOrphanBodiesTx(tx, bodyIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func collectIntsTx(tx *sql.Tx, query string, args ...interface{}) ([]int, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := []int{}
+	for rows.Next() {
+		var value int
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}
+
+func collectStringsTx(tx *sql.Tx, query string, args ...interface{}) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := []string{}
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	return values, rows.Err()
+}
+
+func placeholders(count int) string {
+	if count <= 0 {
+		return "NULL"
+	}
+	return strings.TrimRight(strings.Repeat("?,", count), ",")
+}
+
+func intsToInterfaces(values []int) []interface{} {
+	args := make([]interface{}, 0, len(values))
+	for _, value := range values {
+		args = append(args, value)
+	}
+	return args
+}
+
+func stringsToInterfaces(values []string) []interface{} {
+	args := make([]interface{}, 0, len(values))
+	for _, value := range values {
+		args = append(args, value)
+	}
+	return args
+}
+
+func deleteOrphanPersonsTx(tx *sql.Tx, ids []int) (int, error) {
+	deleted := 0
+	for _, id := range ids {
+		var refs int
+		if err := tx.QueryRow(`
+			SELECT
+				(SELECT COUNT(*) FROM detections WHERE person_id = ?)
+				+
+				(SELECT COUNT(*) FROM identity_appearances WHERE identity_type = 'face' AND person_id = ?)`,
+			id, id).Scan(&refs); err != nil {
+			return 0, err
+		}
+		if refs > 0 {
+			continue
+		}
+		res, err := tx.Exec("DELETE FROM persons WHERE id = ?", id)
+		if err != nil {
+			return 0, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		deleted += int(affected)
+	}
+	return deleted, nil
+}
+
+func deleteOrphanBodiesTx(tx *sql.Tx, ids []int) (int, error) {
+	deleted := 0
+	for _, id := range ids {
+		var refs int
+		if err := tx.QueryRow(`
+			SELECT
+				(SELECT COUNT(*) FROM detections WHERE body_identity_id = ?)
+				+
+				(SELECT COUNT(*) FROM identity_appearances WHERE identity_type = 'body' AND body_identity_id = ?)`,
+			id, id).Scan(&refs); err != nil {
+			return 0, err
+		}
+		if refs > 0 {
+			continue
+		}
+		res, err := tx.Exec("DELETE FROM body_identities WHERE id = ?", id)
+		if err != nil {
+			return 0, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		deleted += int(affected)
+	}
+	return deleted, nil
 }
 
 func (d *Database) GetPersons(category string) ([]Person, error) {
@@ -356,8 +616,9 @@ func (d *Database) GetEvents(eventType, severity string, cameraID int, dateFrom,
 	rawRows := make([]rawEventRow, 0)
 
 	rows, err := d.conn.Query(`
-		SELECT e.id, e.camera_id, c.name, e.event_type, e.severity, COALESCE(e.start_time, ''), COALESCE(e.end_time, ''),
-		       COALESCE(e.person_ids, '[]'), COALESCE(e.detection_ids, '[]'), COALESCE(e.confidence, 0), COALESCE(e.snapshot_path, ''), COALESCE(e.reviewed, 0)
+		SELECT e.id, COALESCE(e.video_file_id, 0), e.camera_id, c.name, e.event_type, e.severity, COALESCE(e.start_time, ''), COALESCE(e.end_time, ''),
+		       COALESCE(e.person_ids, '[]'), COALESCE(e.detection_ids, '[]'), COALESCE(e.confidence, 0), COALESCE(e.snapshot_path, ''), COALESCE(e.reviewed, 0),
+		       COALESCE(e.evidence_json, '{}'), COALESCE(e.review_status, ''), COALESCE(e.rule_version, '')
 		FROM events e
 		JOIN cameras c ON e.camera_id = c.id
 		WHERE (? = '' OR e.event_type = ?)
@@ -382,8 +643,9 @@ func (d *Database) GetEvents(eventType, severity string, cameraID int, dateFrom,
 
 	for rows.Next() {
 		var raw rawEventRow
-		if err := rows.Scan(&raw.item.ID, &raw.item.CameraID, &raw.item.CameraName, &raw.item.EventType, &raw.item.Severity,
-			&raw.item.StartTime, &raw.item.EndTime, &raw.personIDs, &raw.detectionIDs, &raw.item.Confidence, &raw.snapshotPath, &raw.item.Reviewed); err != nil {
+		if err := rows.Scan(&raw.item.ID, &raw.item.VideoFileID, &raw.item.CameraID, &raw.item.CameraName, &raw.item.EventType, &raw.item.Severity,
+			&raw.item.StartTime, &raw.item.EndTime, &raw.personIDs, &raw.detectionIDs, &raw.item.Confidence, &raw.snapshotPath, &raw.item.Reviewed,
+			&raw.item.EvidenceJSON, &raw.item.ReviewStatus, &raw.item.RuleVersion); err != nil {
 			return nil, err
 		}
 		rawRows = append(rawRows, raw)
@@ -397,7 +659,11 @@ func (d *Database) GetEvents(eventType, severity string, cameraID int, dateFrom,
 		item := raw.item
 		item.PersonLabels = d.resolvePersonLabels(raw.personIDs)
 		item.SnapshotURL = raw.snapshotPath
-		item.VideoFileID, item.FileName, item.FrameOffsetSec, item.StartOffsetSec, item.EndOffsetSec = d.resolveEventVideoContext(item.CameraID, item.StartTime, item.EndTime)
+		if item.VideoFileID > 0 {
+			item.FileName, item.FrameOffsetSec, item.StartOffsetSec, item.EndOffsetSec = d.resolveVideoContextByID(item.VideoFileID, item.StartTime, item.EndTime)
+		} else {
+			item.VideoFileID, item.FileName, item.FrameOffsetSec, item.StartOffsetSec, item.EndOffsetSec = d.resolveEventVideoContext(item.CameraID, item.StartTime, item.EndTime)
+		}
 		if item.SnapshotURL == "" {
 			item.SnapshotURL = d.resolveEventSnapshotFallback(raw.detectionIDs, item.CameraID, item.StartTime, item.EndTime)
 		}
@@ -549,11 +815,15 @@ func (d *Database) getEventOverlayTimeline(videoFileID int, eventID int, startOf
 	var detectionIDs string
 	var eventBBox string
 	var confidence float64
+	var eventVideoFileID int
 	if err := d.conn.QueryRow(`
-		SELECT camera_id, event_type, COALESCE(start_time,''), COALESCE(end_time,''), COALESCE(detection_ids, '[]'), COALESCE(bbox, '[]'), COALESCE(confidence, 0)
+		SELECT COALESCE(video_file_id, 0), camera_id, event_type, COALESCE(start_time,''), COALESCE(end_time,''), COALESCE(detection_ids, '[]'), COALESCE(bbox, '[]'), COALESCE(confidence, 0)
 		FROM events WHERE id = ?`, eventID).
-		Scan(&cameraID, &eventType, &startTime, &endTime, &detectionIDs, &eventBBox, &confidence); err != nil {
+		Scan(&eventVideoFileID, &cameraID, &eventType, &startTime, &endTime, &detectionIDs, &eventBBox, &confidence); err != nil {
 		return nil, err
+	}
+	if eventVideoFileID > 0 {
+		videoFileID = eventVideoFileID
 	}
 
 	label := eventTypeLabel(eventType)
@@ -864,6 +1134,29 @@ func (d *Database) resolveEventVideoContext(cameraID int, startTime, endTime str
 	return videoFileID, fileName, frameOffsetSec, startOffsetSec, endOffsetSec
 }
 
+func (d *Database) resolveVideoContextByID(videoFileID int, startTime, endTime string) (string, float64, float64, float64) {
+	windowEnd := endTime
+	if windowEnd == "" {
+		windowEnd = startTime
+	}
+	var fileName string
+	var videoStartTime string
+	err := d.conn.QueryRow(`
+		SELECT COALESCE(file_name, ''), COALESCE(start_time, '')
+		FROM video_files
+		WHERE id = ?`, videoFileID).Scan(&fileName, &videoStartTime)
+	if err != nil {
+		return "", 0, 0, 0
+	}
+	frameOffsetSec := diffSeconds(videoStartTime, startTime)
+	startOffsetSec := frameOffsetSec
+	endOffsetSec := diffSeconds(videoStartTime, windowEnd)
+	if endOffsetSec < startOffsetSec {
+		endOffsetSec = startOffsetSec
+	}
+	return fileName, frameOffsetSec, startOffsetSec, endOffsetSec
+}
+
 func diffSeconds(startTime, endTime string) float64 {
 	if startTime == "" || endTime == "" {
 		return 0
@@ -914,6 +1207,17 @@ func parseJSONIntArray(raw string) []int {
 		return ints
 	}
 	return []int{}
+}
+
+func parseJSONFloatArray(raw string) []float64 {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var floats []float64
+	if err := json.Unmarshal([]byte(raw), &floats); err == nil {
+		return floats
+	}
+	return nil
 }
 
 func (d *Database) GetSystemStatus() *SystemStatus {
@@ -1199,6 +1503,261 @@ func (d *Database) SearchBodies(bodyID, linkedPersonID, cameraID int, dateFrom, 
 	return results, total, nil
 }
 
+func (d *Database) SearchRawFaces(personID, cameraID int, dateFrom, dateTo string, page, pageSize int) ([]SearchResult, int, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.searchRawDetectionsLocked("face", personID, 0, 0, cameraID, dateFrom, dateTo, page, pageSize)
+}
+
+func (d *Database) SearchRawBodies(bodyID, linkedPersonID, cameraID int, dateFrom, dateTo string, page, pageSize int) ([]SearchResult, int, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.searchRawDetectionsLocked("body", 0, bodyID, linkedPersonID, cameraID, dateFrom, dateTo, page, pageSize)
+}
+
+func (d *Database) searchRawDetectionsLocked(identityType string, personID, bodyID, linkedPersonID, cameraID int, dateFrom, dateTo string, page, pageSize int) ([]SearchResult, int, error) {
+	dateFrom, dateTo = normalizeDateRange(dateFrom, dateTo)
+	if pageSize < 1 {
+		pageSize = 50
+	}
+	if page < 1 {
+		page = 1
+	}
+	offset := (page - 1) * pageSize
+	detectionType := "face"
+	identityColumn := "person_id"
+	identityJoin := "LEFT JOIN persons p ON d.person_id = p.id"
+	labelExpr := "COALESCE(p.label, '')"
+	extraWhere := ""
+	args := []any{cameraID, cameraID, dateFrom, dateFrom, dateTo, dateTo}
+	if identityType == "body" {
+		detectionType = "person"
+		identityColumn = "body_identity_id"
+		identityJoin = "LEFT JOIN body_identities b ON d.body_identity_id = b.id LEFT JOIN persons p ON b.linked_face_person_id = p.id"
+		labelExpr = "COALESCE(b.label, '')"
+		if linkedPersonID > 0 {
+			extraWhere += " AND b.linked_face_person_id = ?"
+			args = append(args, linkedPersonID)
+		}
+		if bodyID > 0 {
+			extraWhere += " AND d.body_identity_id = ?"
+			args = append(args, bodyID)
+		}
+	} else if personID > 0 {
+		extraWhere += " AND d.person_id = ?"
+		args = append(args, personID)
+	}
+
+	baseWhere := fmt.Sprintf(`d.detection_type = ?
+		AND (? = 0 OR d.camera_id = ?)
+		AND (? = '' OR d.timestamp >= ?)
+		AND (? = '' OR d.timestamp <= ?)%s`, extraWhere)
+	countArgs := append([]any{detectionType}, args...)
+	var total int
+	countSQL := fmt.Sprintf(`SELECT COUNT(*)
+		FROM detections d
+		JOIN video_files vf ON d.video_file_id = vf.id
+		%s
+		WHERE %s`, identityJoin, baseWhere)
+	if err := d.conn.QueryRow(countSQL, countArgs...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	dataArgs := append(countArgs, pageSize, offset)
+	dataSQL := fmt.Sprintf(`SELECT d.id, d.video_file_id, d.camera_id, COALESCE(c.name,''), COALESCE(d.timestamp,''),
+			COALESCE(d.frame_offset_sec,0), COALESCE(d.confidence,0), COALESCE(d.thumbnail_path,''),
+			COALESCE(d.bbox,'[]'), COALESCE(vf.file_path,''), COALESCE(vf.file_name,''), COALESCE(vf.status,''),
+			d.%s, %s
+		FROM detections d
+		JOIN video_files vf ON d.video_file_id = vf.id
+		LEFT JOIN cameras c ON d.camera_id = c.id
+		%s
+		WHERE %s
+		ORDER BY d.timestamp DESC, d.id DESC
+		LIMIT ? OFFSET ?`, identityColumn, labelExpr, identityJoin, baseWhere)
+	rows, err := d.conn.Query(dataSQL, dataArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	results := []SearchResult{}
+	for rows.Next() {
+		var item SearchResult
+		var bboxRaw string
+		var clusteredID sql.NullInt64
+		var clusteredLabel string
+		if err := rows.Scan(&item.RawDetectionID, &item.VideoFileID, &item.CameraID, &item.CameraName, &item.Timestamp,
+			&item.FrameOffsetSec, &item.Confidence, &item.ThumbnailURL, &bboxRaw, &item.VideoFile, &item.FileName,
+			&item.Status, &clusteredID, &clusteredLabel); err != nil {
+			return nil, 0, err
+		}
+		item.ID = item.RawDetectionID
+		item.StartTime = item.Timestamp
+		item.EndTime = item.Timestamp
+		item.StartOffsetSec = item.FrameOffsetSec
+		item.EndOffsetSec = item.FrameOffsetSec
+		item.DurationSec = 1
+		item.DetectionCount = 1
+		item.BBox = parseJSONFloatArray(bboxRaw)
+		item.IdentityType = identityType
+		item.Raw = true
+		if clusteredID.Valid {
+			id := int(clusteredID.Int64)
+			item.ClusteredIdentityID = &id
+			item.ClusteredIdentityLabel = clusteredLabel
+			item.IdentityLabel = clusteredLabel
+			if identityType == "face" {
+				item.PersonLabel = clusteredLabel
+			}
+		}
+		if item.IdentityLabel == "" {
+			if identityType == "body" {
+				item.IdentityLabel = "未聚类人形"
+			} else {
+				item.IdentityLabel = "未聚类人脸"
+				item.PersonLabel = item.IdentityLabel
+			}
+		}
+		results = append(results, item)
+	}
+	return results, total, rows.Err()
+}
+
+func (d *Database) SearchRawEventEvidence(eventType, severity string, cameraID int, dateFrom, dateTo string, reviewed *bool, page, pageSize int) ([]SearchResult, int, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	dateFrom, dateTo = normalizeDateRange(dateFrom, dateTo)
+	if pageSize < 1 {
+		pageSize = 50
+	}
+	if page < 1 {
+		page = 1
+	}
+
+	events, err := d.GetEvents(eventType, severity, cameraID, dateFrom, dateTo, reviewed)
+	if err != nil {
+		return nil, 0, err
+	}
+	results := []SearchResult{}
+	for _, event := range events {
+		rows, err := d.rawEventEvidenceRowsLocked(event)
+		if err != nil {
+			return nil, 0, err
+		}
+		results = append(results, rows...)
+	}
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Timestamp == results[j].Timestamp {
+			return results[i].RawDetectionID > results[j].RawDetectionID
+		}
+		return results[i].Timestamp > results[j].Timestamp
+	})
+	total := len(results)
+	offset := (page - 1) * pageSize
+	if offset >= total {
+		return []SearchResult{}, total, nil
+	}
+	end := offset + pageSize
+	if end > total {
+		end = total
+	}
+	return results[offset:end], total, nil
+}
+
+func (d *Database) rawEventEvidenceRowsLocked(event EventResult) ([]SearchResult, error) {
+	var detectionIDs string
+	var eventBBox string
+	if err := d.conn.QueryRow("SELECT COALESCE(detection_ids,'[]'), COALESCE(bbox,'[]') FROM events WHERE id = ?", event.ID).Scan(&detectionIDs, &eventBBox); err != nil {
+		return nil, err
+	}
+	ids := parseJSONIntArray(detectionIDs)
+	queryArgs := []any{}
+	query := `SELECT d.id, d.video_file_id, d.camera_id, COALESCE(c.name,''), COALESCE(d.timestamp,''), COALESCE(d.frame_offset_sec,0),
+			COALESCE(d.confidence,0), COALESCE(d.thumbnail_path,''), COALESCE(d.bbox,'[]'), COALESCE(vf.file_path,''), COALESCE(vf.file_name,''), COALESCE(vf.status,'')
+		FROM detections d
+		JOIN video_files vf ON d.video_file_id = vf.id
+		LEFT JOIN cameras c ON d.camera_id = c.id
+		WHERE d.detection_type = 'person'`
+	if len(ids) > 0 {
+		placeholders := make([]string, 0, len(ids))
+		for _, id := range ids {
+			placeholders = append(placeholders, "?")
+			queryArgs = append(queryArgs, id)
+		}
+		query += fmt.Sprintf(" AND d.id IN (%s)", strings.Join(placeholders, ","))
+	} else {
+		query += " AND d.video_file_id = ? AND d.frame_offset_sec >= ? AND d.frame_offset_sec <= ?"
+		queryArgs = append(queryArgs, event.VideoFileID, event.StartOffsetSec, event.EndOffsetSec)
+	}
+	query += " ORDER BY d.frame_offset_sec, d.id"
+	rows, err := d.conn.Query(query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	results := []SearchResult{}
+	for rows.Next() {
+		var item SearchResult
+		var bboxRaw string
+		if err := rows.Scan(&item.RawDetectionID, &item.VideoFileID, &item.CameraID, &item.CameraName, &item.Timestamp,
+			&item.FrameOffsetSec, &item.Confidence, &item.ThumbnailURL, &bboxRaw, &item.VideoFile, &item.FileName, &item.Status); err != nil {
+			return nil, err
+		}
+		item.ID = event.ID*1000000 + item.RawDetectionID
+		item.EventID = event.ID
+		item.EventType = event.EventType
+		item.Severity = event.Severity
+		item.Reviewed = event.Reviewed
+		item.PersonLabels = event.PersonLabels
+		item.StartTime = item.Timestamp
+		item.EndTime = item.Timestamp
+		item.StartOffsetSec = item.FrameOffsetSec
+		item.EndOffsetSec = item.FrameOffsetSec
+		item.DurationSec = 1
+		item.DetectionCount = 1
+		item.BBox = parseJSONFloatArray(bboxRaw)
+		item.IdentityType = "event"
+		item.IdentityLabel = eventTypeLabel(event.EventType)
+		item.Raw = true
+		results = append(results, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(results) == 0 && eventBBox != "" && event.VideoFileID > 0 {
+		results = append(results, SearchResult{
+			ID:             event.ID * 1000000,
+			EventID:        event.ID,
+			VideoFileID:    event.VideoFileID,
+			CameraID:       event.CameraID,
+			CameraName:     event.CameraName,
+			Timestamp:      event.StartTime,
+			StartTime:      event.StartTime,
+			EndTime:        event.StartTime,
+			VideoFile:      event.FileName,
+			FileName:       event.FileName,
+			FrameOffsetSec: event.StartOffsetSec,
+			StartOffsetSec: event.StartOffsetSec,
+			EndOffsetSec:   event.StartOffsetSec,
+			DurationSec:    1,
+			DetectionCount: 1,
+			Confidence:     event.Confidence,
+			ThumbnailURL:   event.SnapshotURL,
+			BBox:           parseJSONFloatArray(eventBBox),
+			IdentityType:   "event",
+			IdentityLabel:  eventTypeLabel(event.EventType),
+			Raw:            true,
+			EventType:      event.EventType,
+			Severity:       event.Severity,
+			Reviewed:       event.Reviewed,
+			PersonLabels:   event.PersonLabels,
+		})
+	}
+	return results, nil
+}
+
 func (d *Database) searchUnknownAppearancesLocked(identityType string, cameraID int, dateFrom, dateTo string) ([]SearchResult, error) {
 	detectionType := "face"
 	nullField := "person_id"
@@ -1416,6 +1975,136 @@ func (d *Database) GetAnalysisTasks(cameraID int, status string, limit int) ([]A
 	return page.Items, nil
 }
 
+func (d *Database) GetAnalysisTaskSummariesPage(cameraID int, status string, date string, limit int, offset int) (*AnalysisTaskSummaryPage, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	filterSQL := `
+		FROM analysis_tasks t
+		LEFT JOIN video_files vf ON t.video_file_id = vf.id
+		LEFT JOIN cameras c ON vf.camera_id = c.id
+		WHERE (? = 0 OR vf.camera_id = ?)
+		  AND (? = '' OR t.status = ?)
+		  AND (? = '' OR date(COALESCE(vf.start_time, '')) = ?)`
+	filterArgs := []any{cameraID, cameraID, status, status, date, date}
+
+	var total int
+	if err := d.conn.QueryRow(`
+		SELECT COUNT(*) FROM (
+			SELECT vf.camera_id `+filterSQL+`
+			GROUP BY vf.camera_id
+		)`, filterArgs...).Scan(&total); err != nil {
+		return nil, err
+	}
+
+	args := append([]any{}, filterArgs...)
+	args = append(args, limit, offset)
+	rows, err := d.conn.Query(`
+		SELECT vf.camera_id,
+		       COALESCE(c.name, ''),
+		       COUNT(*) AS task_count,
+		       COUNT(DISTINCT vf.id) AS video_count,
+		       COALESCE(GROUP_CONCAT(DISTINCT date(COALESCE(vf.start_time, ''))), ''),
+		       SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN t.status = 'processing' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN t.status = 'error' THEN 1 ELSE 0 END)
+		`+filterSQL+`
+		GROUP BY vf.camera_id, c.name
+		ORDER BY MAX(t.created_at) DESC, vf.camera_id DESC
+		LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []AnalysisTaskSummary{}
+	for rows.Next() {
+		var item AnalysisTaskSummary
+		var datesRaw string
+		var pending, processing, done, errorCount int
+		if err := rows.Scan(&item.CameraID, &item.CameraName, &item.TaskCount, &item.VideoCount, &datesRaw, &pending, &processing, &done, &errorCount); err != nil {
+			return nil, err
+		}
+		item.Dates = splitCSVNonEmpty(datesRaw)
+		item.StatusCounts = map[string]int{
+			"pending":    pending,
+			"processing": processing,
+			"done":       done,
+			"error":      errorCount,
+		}
+		latest, err := d.getLatestTaskForCameraLocked(item.CameraID, status, date)
+		if err != nil {
+			return nil, err
+		}
+		item.LatestTask = latest
+		items = append(items, item)
+	}
+	if items == nil {
+		items = []AnalysisTaskSummary{}
+	}
+	return &AnalysisTaskSummaryPage{Items: items, Total: total, Limit: limit, Offset: offset}, nil
+}
+
+func (d *Database) getLatestTaskForCameraLocked(cameraID int, status string, date string) (*AnalysisTaskResult, error) {
+	row := d.conn.QueryRow(`
+		SELECT t.id, t.video_file_id, vf.camera_id, COALESCE(c.name, ''), COALESCE(vf.file_path, ''),
+		       COALESCE(vf.file_name, ''), COALESCE(vf.start_time, ''), COALESCE(t.task_type, ''), COALESCE(t.status, ''),
+		       COALESCE(t.priority, 0), COALESCE(t.retry_count, 0), COALESCE(t.error_message, ''),
+		       COALESCE(t.created_at, ''), COALESCE(t.started_at, ''), COALESCE(t.completed_at, ''),
+		       COALESCE(t.performance_json, '')
+		FROM analysis_tasks t
+		LEFT JOIN video_files vf ON t.video_file_id = vf.id
+		LEFT JOIN cameras c ON vf.camera_id = c.id
+		WHERE vf.camera_id = ?
+		  AND (? = '' OR t.status = ?)
+		  AND (? = '' OR date(COALESCE(vf.start_time, '')) = ?)
+		ORDER BY t.created_at DESC, t.id DESC
+		LIMIT 1`, cameraID, status, status, date, date)
+	var item AnalysisTaskResult
+	var performanceJSON string
+	if err := row.Scan(
+		&item.ID, &item.VideoFileID, &item.CameraID, &item.CameraName, &item.FilePath,
+		&item.FileName, &item.VideoStartTime, &item.TaskType, &item.Status, &item.Priority, &item.RetryCount,
+		&item.ErrorMessage, &item.CreatedAt, &item.StartedAt, &item.CompletedAt, &performanceJSON,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if performanceJSON != "" {
+		var performance map[string]any
+		if err := json.Unmarshal([]byte(performanceJSON), &performance); err == nil {
+			item.Performance = performance
+		}
+	}
+	return &item, nil
+}
+
+func splitCSVNonEmpty(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func sqlPlaceholders(n int) string {
 	if n <= 0 {
 		return ""
@@ -1577,21 +2266,28 @@ func (d *Database) FindVideoFileByPath(path string) (*VideoFile, error) {
 	return &vf, nil
 }
 
-// InsertVideoFile inserts a new video file record.
+// InsertVideoFile inserts or reuses a video file record for the same camera and path.
 func (d *Database) InsertVideoFile(vf *VideoFile) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	res, err := d.conn.Exec(`
-		INSERT INTO video_files (root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
+	_, err := d.conn.Exec(`
+		INSERT OR IGNORE INTO video_files (root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		vf.RootID, vf.CameraID, vf.FilePath, vf.FileName, vf.StartTime, vf.DurationSec, vf.FileSize, vf.Status)
 	if err != nil {
 		return err
 	}
-	id, _ := res.LastInsertId()
-	vf.ID = int(id)
-	return nil
+	return d.conn.QueryRow(`
+		SELECT id, root_id, camera_id, file_path, file_name, COALESCE(start_time,''), COALESCE(end_time,''),
+		       COALESCE(duration_sec,0), file_size, status, analyzed_frames,
+		       total_frames_estimate, COALESCE(last_analyzed_offset,0), COALESCE(created_at,'')
+		FROM video_files
+		WHERE camera_id = ? AND file_path = ?`,
+		vf.CameraID, vf.FilePath,
+	).Scan(&vf.ID, &vf.RootID, &vf.CameraID, &vf.FilePath, &vf.FileName, &vf.StartTime,
+		&vf.EndTime, &vf.DurationSec, &vf.FileSize, &vf.Status,
+		&vf.AnalyzedFrames, &vf.TotalFramesEstimate, &vf.LastAnalyzedOffset, &vf.CreatedAt)
 }
 
 // UpdateVideoFileStatus updates the status of a video file.
@@ -1642,6 +2338,54 @@ func (d *Database) GetAnalysisTasksByStatus(status string) ([]struct {
 	return tasks, nil
 }
 
+// ClaimNextPendingTask atomically moves one pending task to processing and returns it.
+func (d *Database) ClaimNextPendingTask() (*AnalysisTaskClaim, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var task AnalysisTaskClaim
+	err = tx.QueryRow(`
+		SELECT id, video_file_id, task_type, status, created_at
+		FROM analysis_tasks
+		WHERE status = 'pending'
+		ORDER BY priority, created_at, id
+		LIMIT 1`).Scan(&task.ID, &task.VideoFileID, &task.TaskType, &task.Status, &task.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`
+		UPDATE analysis_tasks
+		SET status = 'processing',
+		    error_message = '',
+		    started_at = COALESCE(started_at, datetime('now')),
+		    completed_at = NULL
+		WHERE id = ? AND status = 'pending'`, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	task.Status = "processing"
+	return &task, nil
+}
+
 // ResetInterruptedAnalysisTasks requeues tasks left in processing state and clears partial detections.
 func (d *Database) ResetInterruptedAnalysisTasks() (int, error) {
 	d.mu.Lock()
@@ -1676,10 +2420,7 @@ func (d *Database) ResetInterruptedAnalysisTasks() (int, error) {
 	defer tx.Rollback()
 
 	for _, task := range tasks {
-		if _, err := tx.Exec("DELETE FROM detections WHERE video_file_id = ?", task.videoFileID); err != nil {
-			return 0, err
-		}
-		if _, err := tx.Exec("DELETE FROM identity_appearances WHERE video_file_id = ?", task.videoFileID); err != nil {
+		if err := clearVideoAnalysisOutputsTx(tx, task.videoFileID, true); err != nil {
 			return 0, err
 		}
 		if _, err := tx.Exec("UPDATE video_files SET status = 'pending', last_analyzed_offset = 0 WHERE id = ?", task.videoFileID); err != nil {
@@ -1744,63 +2485,9 @@ func rerunVideoFileTx(tx *sql.Tx, videoFileID int) (int, int, string, error) {
 		return 0, 0, "", err
 	}
 
-	detectionIDs := map[int]struct{}{}
-	rows, err := tx.Query("SELECT id FROM detections WHERE video_file_id = ?", videoFileID)
-	if err != nil {
-		return 0, 0, "", err
-	}
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, 0, "", err
-		}
-		detectionIDs[id] = struct{}{}
-	}
-	if err := rows.Close(); err != nil {
-		return 0, 0, "", err
-	}
-	var maxDetectionTime string
-	if err := tx.QueryRow(
-		"SELECT COALESCE(MAX(timestamp), '') FROM detections WHERE video_file_id = ?",
-		videoFileID,
-	).Scan(&maxDetectionTime); err != nil {
-		return 0, 0, "", err
-	}
-
-	eventIDs, err := eventIDsReferencingDetections(tx, detectionIDs)
-	if err != nil {
-		return 0, 0, "", err
-	}
-	for _, eventID := range eventIDs {
-		if _, err := tx.Exec("DELETE FROM events WHERE id = ?", eventID); err != nil {
-			return 0, 0, "", err
-		}
-	}
-	if startTime != "" {
-		eventEndTime := endTime
-		if eventEndTime == "" && durationSec > 0 {
-			if parsed, err := time.Parse(time.RFC3339, startTime); err == nil {
-				eventEndTime = parsed.Add(time.Duration(durationSec * float64(time.Second))).Format(time.RFC3339)
-			}
-		}
-		if eventEndTime == "" {
-			eventEndTime = maxDetectionTime
-		}
-		if eventEndTime != "" {
-			if _, err := tx.Exec(
-				"DELETE FROM events WHERE camera_id = ? AND start_time >= ? AND start_time <= ?",
-				cameraID, startTime, eventEndTime,
-			); err != nil {
-				return 0, 0, "", err
-			}
-		}
-	}
-
-	if _, err := tx.Exec("DELETE FROM detections WHERE video_file_id = ?", videoFileID); err != nil {
-		return 0, 0, "", err
-	}
-	if _, err := tx.Exec("DELETE FROM identity_appearances WHERE video_file_id = ?", videoFileID); err != nil {
+	_ = endTime
+	_ = durationSec
+	if err := clearVideoAnalysisOutputsTx(tx, videoFileID, true); err != nil {
 		return 0, 0, "", err
 	}
 	summaryDate := ""
@@ -1828,6 +2515,89 @@ func rerunVideoFileTx(tx *sql.Tx, videoFileID int) (int, int, string, error) {
 		return 0, 0, "", err
 	}
 	return int(newID), cameraID, summaryDate, nil
+}
+
+func clearVideoAnalysisOutputsTx(tx *sql.Tx, videoFileID int, includeLegacyEvents bool) error {
+	var cameraID int
+	var startTime string
+	var endTime string
+	var durationSec float64
+	if err := tx.QueryRow(`
+		SELECT camera_id, COALESCE(start_time, ''), COALESCE(end_time, ''), COALESCE(duration_sec, 0)
+		FROM video_files
+		WHERE id = ?`, videoFileID).Scan(&cameraID, &startTime, &endTime, &durationSec); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM events WHERE video_file_id = ?", videoFileID); err != nil {
+		return err
+	}
+	if includeLegacyEvents {
+		detectionIDs := map[int]struct{}{}
+		rows, err := tx.Query("SELECT id FROM detections WHERE video_file_id = ?", videoFileID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			detectionIDs[id] = struct{}{}
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		eventIDs, err := eventIDsReferencingDetections(tx, detectionIDs)
+		if err != nil {
+			return err
+		}
+		for _, eventID := range eventIDs {
+			if _, err := tx.Exec("DELETE FROM events WHERE id = ?", eventID); err != nil {
+				return err
+			}
+		}
+		if startTime != "" {
+			eventEndTime := endTime
+			if eventEndTime == "" && durationSec > 0 {
+				if parsed, err := time.Parse(time.RFC3339, startTime); err == nil {
+					eventEndTime = parsed.Add(time.Duration(durationSec * float64(time.Second))).Format(time.RFC3339)
+				}
+			}
+			if eventEndTime == "" {
+				if err := tx.QueryRow(
+					"SELECT COALESCE(MAX(timestamp), '') FROM detections WHERE video_file_id = ?",
+					videoFileID,
+				).Scan(&eventEndTime); err != nil {
+					return err
+				}
+			}
+			if eventEndTime != "" {
+				if _, err := tx.Exec(
+					`DELETE FROM events
+					 WHERE COALESCE(video_file_id, 0) = 0
+					   AND camera_id = ?
+					   AND start_time >= ?
+					   AND start_time <= ?`,
+					cameraID, startTime, eventEndTime,
+				); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM detections WHERE video_file_id = ?", videoFileID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM identity_appearances WHERE video_file_id = ?", videoFileID); err != nil {
+		return err
+	}
+	if len(startTime) >= len("2006-01-02") {
+		if _, err := tx.Exec("DELETE FROM summaries WHERE date = ? AND camera_id = ?", startTime[:len("2006-01-02")], cameraID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *Database) RerunAnalysisVideoFile(videoFileID int) (int, int, string, error) {
@@ -2047,11 +2817,18 @@ func insertDetectionExec(exec detectionExecer, det *Detection) error {
 		}
 	}
 
-	_, err := exec.Exec(`
+	res, err := exec.Exec(`
 		INSERT INTO detections (video_file_id, camera_id, timestamp, frame_offset_sec,
 		                        detection_type, bbox, confidence, person_id, face_embedding, body_identity_id, body_embedding, body_match_confidence, pose_keypoints, thumbnail_path)
 		VALUES (?, ?, `+timestampExpr+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...)
-	return err
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err == nil {
+		det.ID = int(id)
+	}
+	return nil
 }
 
 type faceClusterDetection struct {
@@ -2154,16 +2931,7 @@ func (d *Database) ReclusterFacesForVideo(videoFileID int, settings FaceClusterS
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if len(detections) < settings.MinClusterSamples {
-		if err := d.rebuildIdentityAppearancesForVideoTx(tx, videoFileID, 10, true); err != nil {
-			return err
-		}
-		if err := d.refreshIdentityAppearanceCountsTx(tx); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-
+	assignedPoints := map[int]bool{}
 	clusters := dbscanEmbeddings(embeddings, settings.ClusterDistanceThreshold, settings.MinClusterSamples)
 	for _, cluster := range clusters {
 		if cluster.Label < 0 || len(cluster.PointIDs) < settings.MinClusterSamples {
@@ -2179,6 +2947,36 @@ func (d *Database) ReclusterFacesForVideo(videoFileID int, settings FaceClusterS
 			return err
 		}
 		for _, pointID := range cluster.PointIDs {
+			if _, err := tx.Exec("UPDATE detections SET person_id = ? WHERE id = ?", personID, detections[pointID].ID); err != nil {
+				return err
+			}
+			assignedPoints[pointID] = true
+		}
+	}
+	candidateClusters := dbscanEmbeddings(embeddings, settings.ClusterDistanceThreshold, 1)
+	for _, cluster := range candidateClusters {
+		if cluster.Label < 0 {
+			continue
+		}
+		pointIDs := make([]int, 0, len(cluster.PointIDs))
+		for _, pointID := range cluster.PointIDs {
+			if !assignedPoints[pointID] {
+				pointIDs = append(pointIDs, pointID)
+			}
+		}
+		if len(pointIDs) == 0 {
+			continue
+		}
+		representative := bestFaceClusterDetection(detections, pointIDs)
+		clusterEmbedding := averageFaceEmbedding(detections, pointIDs)
+		if len(clusterEmbedding) == 0 {
+			clusterEmbedding = representative.Embedding
+		}
+		personID, err := d.matchOrCreateFacePersonTx(tx, clusterEmbedding, representative.ThumbnailPath, settings.ClusterDistanceThreshold)
+		if err != nil {
+			return err
+		}
+		for _, pointID := range pointIDs {
 			if _, err := tx.Exec("UPDATE detections SET person_id = ? WHERE id = ?", personID, detections[pointID].ID); err != nil {
 				return err
 			}
@@ -2250,16 +3048,7 @@ func (d *Database) ReclusterBodiesForVideo(videoFileID int, settings BodyCluster
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if len(detections) < settings.MinClusterSamples {
-		if err := d.rebuildIdentityAppearancesForVideoTx(tx, videoFileID, 10, false); err != nil {
-			return err
-		}
-		if err := d.refreshIdentityAppearanceCountsTx(tx); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-
+	assignedPoints := map[int]bool{}
 	clusters := dbscanEmbeddings(embeddings, settings.ClusterDistanceThreshold, settings.MinClusterSamples)
 	for _, cluster := range clusters {
 		if cluster.Label < 0 || len(cluster.PointIDs) < settings.MinClusterSamples {
@@ -2275,6 +3064,36 @@ func (d *Database) ReclusterBodiesForVideo(videoFileID int, settings BodyCluster
 			return err
 		}
 		for _, pointID := range cluster.PointIDs {
+			if _, err := tx.Exec("UPDATE detections SET body_identity_id = ?, body_match_confidence = ? WHERE id = ?", bodyID, score, detections[pointID].ID); err != nil {
+				return err
+			}
+			assignedPoints[pointID] = true
+		}
+	}
+	candidateClusters := dbscanEmbeddings(embeddings, settings.ClusterDistanceThreshold, 1)
+	for _, cluster := range candidateClusters {
+		if cluster.Label < 0 {
+			continue
+		}
+		pointIDs := make([]int, 0, len(cluster.PointIDs))
+		for _, pointID := range cluster.PointIDs {
+			if !assignedPoints[pointID] {
+				pointIDs = append(pointIDs, pointID)
+			}
+		}
+		if len(pointIDs) == 0 {
+			continue
+		}
+		representative := bestBodyClusterDetection(detections, pointIDs)
+		clusterEmbedding := averageBodyEmbedding(detections, pointIDs)
+		if len(clusterEmbedding) == 0 {
+			clusterEmbedding = representative.Embedding
+		}
+		bodyID, score, err := d.matchOrCreateBodyIdentityTx(tx, clusterEmbedding, representative.ThumbnailPath, settings.ClusterDistanceThreshold)
+		if err != nil {
+			return err
+		}
+		for _, pointID := range pointIDs {
 			if _, err := tx.Exec("UPDATE detections SET body_identity_id = ?, body_match_confidence = ? WHERE id = ?", bodyID, score, detections[pointID].ID); err != nil {
 				return err
 			}
@@ -2717,17 +3536,32 @@ func (d *Database) GetVideoFileByID(id int) (*VideoFile, error) {
 }
 
 // UpdateAnalysisTaskStatus updates the status and error message of an analysis task.
-func (d *Database) UpdateAnalysisTaskStatus(id int, status string, errMsg string) {
+func (d *Database) UpdateAnalysisTaskStatus(id int, status string, errMsg string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	var (
+		result sql.Result
+		err    error
+	)
 	switch status {
 	case "processing":
-		d.conn.Exec("UPDATE analysis_tasks SET status = ?, error_message = ?, started_at = COALESCE(started_at, datetime('now')), completed_at = NULL WHERE id = ?", status, errMsg, id)
+		result, err = d.conn.Exec("UPDATE analysis_tasks SET status = ?, error_message = ?, started_at = COALESCE(started_at, datetime('now')), completed_at = NULL WHERE id = ?", status, errMsg, id)
 	case "done", "error":
-		d.conn.Exec("UPDATE analysis_tasks SET status = ?, error_message = ?, completed_at = datetime('now') WHERE id = ?", status, errMsg, id)
+		result, err = d.conn.Exec("UPDATE analysis_tasks SET status = ?, error_message = ?, completed_at = datetime('now') WHERE id = ?", status, errMsg, id)
 	default:
-		d.conn.Exec("UPDATE analysis_tasks SET status = ?, error_message = ?, started_at = NULL, completed_at = NULL WHERE id = ?", status, errMsg, id)
+		result, err = d.conn.Exec("UPDATE analysis_tasks SET status = ?, error_message = ?, started_at = NULL, completed_at = NULL WHERE id = ?", status, errMsg, id)
 	}
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (d *Database) UpdateAnalysisTaskPerformance(id int, performanceJSON string) error {
@@ -2751,12 +3585,78 @@ func (d *Database) InsertEvent(event *Event) error {
 	if event.BBox == "" {
 		event.BBox = "[]"
 	}
-	_, err := d.conn.Exec(`
-		INSERT INTO events (camera_id, event_type, severity, start_time, end_time, person_ids, detection_ids, bbox, confidence, snapshot_path, reviewed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		event.CameraID, event.EventType, event.Severity, event.StartTime, event.EndTime,
-		event.PersonIDs, event.DetectionIDs, event.BBox, event.Confidence, event.SnapshotPath, event.Reviewed)
+	if event.EvidenceJSON == "" {
+		event.EvidenceJSON = "{}"
+	}
+	if event.ReviewStatus == "" {
+		event.ReviewStatus = "unreviewed"
+	}
+	res, err := d.conn.Exec(`
+		INSERT INTO events (video_file_id, camera_id, event_type, severity, start_time, end_time, person_ids, detection_ids, bbox, confidence, snapshot_path, reviewed, evidence_json, review_status, rule_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		event.VideoFileID, event.CameraID, event.EventType, event.Severity, event.StartTime, event.EndTime,
+		event.PersonIDs, event.DetectionIDs, event.BBox, event.Confidence, event.SnapshotPath, event.Reviewed,
+		event.EvidenceJSON, event.ReviewStatus, event.RuleVersion)
+	if err == nil {
+		if id, idErr := res.LastInsertId(); idErr == nil {
+			event.ID = int(id)
+		}
+	}
 	return err
+}
+
+func (d *Database) DeleteEventsForVideo(videoFileID int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("DELETE FROM events WHERE video_file_id = ?", videoFileID)
+	return err
+}
+
+func (d *Database) GetDangerObservationsForVideo(videoFileID int) ([]DangerObservation, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rows, err := d.conn.Query(`
+		SELECT d.id,
+		       d.video_file_id,
+		       d.camera_id,
+		       COALESCE(d.timestamp, ''),
+		       COALESCE(d.frame_offset_sec, 0),
+		       COALESCE(d.bbox, '[]'),
+		       COALESCE(d.confidence, 0),
+		       COALESCE(d.body_identity_id, 0),
+		       COALESCE(b.linked_face_person_id, 0),
+		       COALESCE(NULLIF(p.category, ''), NULLIF(b.category, ''), 'unknown'),
+		       COALESCE(d.thumbnail_path, '')
+		FROM detections d
+		LEFT JOIN body_identities b ON d.body_identity_id = b.id AND COALESCE(b.is_merged, 0) = 0
+		LEFT JOIN persons p ON b.linked_face_person_id = p.id AND COALESCE(p.is_merged, 0) = 0
+		WHERE d.video_file_id = ? AND d.detection_type = 'person'
+		ORDER BY d.frame_offset_sec, d.id`, videoFileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	observations := make([]DangerObservation, 0)
+	for rows.Next() {
+		var obs DangerObservation
+		if err := rows.Scan(
+			&obs.DetectionID,
+			&obs.VideoFileID,
+			&obs.CameraID,
+			&obs.Timestamp,
+			&obs.FrameOffsetSec,
+			&obs.BBox,
+			&obs.Confidence,
+			&obs.BodyIdentityID,
+			&obs.LinkedPersonID,
+			&obs.Category,
+			&obs.ThumbnailPath,
+		); err != nil {
+			return nil, err
+		}
+		observations = append(observations, obs)
+	}
+	return observations, rows.Err()
 }
 
 // ---- Summary DB methods ----
@@ -2835,6 +3735,10 @@ func (d *Database) GetSettings() (map[string]interface{}, error) {
 		"child_alone_confidence":             0.8,
 		"stranger_near_child_distance_ratio": 0.15,
 		"stranger_near_child_confidence":     0.7,
+		"danger_min_event_frames":            2,
+		"danger_fall_min_duration_sec":       3,
+		"danger_zone_min_duration_sec":       1,
+		"danger_still_min_duration_sec":      60,
 		"inference_backend_mode":             "auto",
 		"inference_gpu_device_id":            "",
 		"inference_gpu_device_name":          "",
@@ -2916,6 +3820,10 @@ func (d *Database) GetDangerRuleSettings() DangerRuleSettings {
 		ChildAloneConfidence:           floatValue(settings["child_alone_confidence"], 0.8),
 		StrangerNearChildDistanceRatio: floatValue(settings["stranger_near_child_distance_ratio"], 0.15),
 		StrangerNearChildConfidence:    floatValue(settings["stranger_near_child_confidence"], 0.7),
+		DangerMinEventFrames:           intValue(settings["danger_min_event_frames"], 2),
+		DangerFallMinDurationSec:       floatValue(settings["danger_fall_min_duration_sec"], 3),
+		DangerZoneMinDurationSec:       floatValue(settings["danger_zone_min_duration_sec"], 1),
+		DangerStillMinDurationSec:      floatValue(settings["danger_still_min_duration_sec"], 60),
 	}
 }
 

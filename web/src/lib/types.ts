@@ -44,7 +44,9 @@ export interface BodyIdentity {
 export interface DetectionResult {
   id: number;
   appearanceId?: number;
+  rawDetectionId?: number;
   videoFileId?: number;
+  cameraId?: number;
   cameraName: string;
   timestamp: string;
   startTime?: string;
@@ -58,13 +60,18 @@ export interface DetectionResult {
   detectionCount?: number;
   confidence: number;
   thumbnailUrl: string;
+  bbox?: [number, number, number, number];
   personId?: number;
   personLabel?: string;
   identityLabel?: string;
   identityType?: "face" | "body" | "event";
+  clusteredIdentityId?: number | null;
+  clusteredIdentityLabel?: string;
   linkedFacePersonId?: number | null;
   linkedFaceLabel?: string;
   status?: string;
+  raw?: boolean;
+  eventId?: number;
   eventType?: EventType;
   severity?: "low" | "medium" | "high";
   reviewed?: boolean;
@@ -97,6 +104,9 @@ export interface EventItem {
   frameOffsetSec?: number;
   startOffsetSec?: number;
   endOffsetSec?: number;
+  evidenceJson?: string;
+  reviewStatus?: string;
+  ruleVersion?: string;
 }
 
 export interface VideoOverlayBox {

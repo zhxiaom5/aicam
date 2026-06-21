@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle, Check, Folder, HardDrive, Plus, RefreshCw,
-  Save, ScanSearch, Settings as SettingsIcon, Video, Waves, X,
+  Save, ScanSearch, Settings as SettingsIcon, Trash2, Video, Waves, X,
 } from 'lucide-react'
 import {
+  deleteCamera,
   getCameras,
   getGPUDevices,
   getInferenceStatus,
@@ -55,12 +56,15 @@ export default function SettingsPage() {
   const [childAloneConfidence, setChildAloneConfidence] = useState('0.8')
   const [strangerNearChildDistanceRatio, setStrangerNearChildDistanceRatio] = useState('0.15')
   const [strangerNearChildConfidence, setStrangerNearChildConfidence] = useState('0.7')
+  const [dangerMinEventFrames, setDangerMinEventFrames] = useState('2')
+  const [dangerFallMinDurationSec, setDangerFallMinDurationSec] = useState('3')
+  const [dangerZoneMinDurationSec, setDangerZoneMinDurationSec] = useState('1')
+  const [dangerStillMinDurationSec, setDangerStillMinDurationSec] = useState('60')
   const [inferenceBackendMode, setInferenceBackendMode] = useState('auto')
   const [inferenceGpuDeviceId, setInferenceGpuDeviceId] = useState('')
   const [inferenceGpuDeviceName, setInferenceGpuDeviceName] = useState('')
   const [gpuDevices, setGpuDevices] = useState<any>({ devices: [] })
   const [maxGpuWorkers, setMaxGpuWorkers] = useState('1')
-  const [password, setPassword] = useState('')
   const [retentionDays, setRetentionDays] = useState('90')
   const [thumbnailRetention, setThumbnailRetention] = useState('30')
   const [identityCategories, setIdentityCategories] = useState<IdentityCategory[]>(DEFAULT_IDENTITY_CATEGORIES)
@@ -68,6 +72,9 @@ export default function SettingsPage() {
   const [scanCandidates, setScanCandidates] = useState<any[]>([])
   const [watchStatus, setWatchStatus] = useState<any>({})
   const [inferenceStatus, setInferenceStatus] = useState<any>(null)
+  const [cameraToDelete, setCameraToDelete] = useState<any>(null)
+  const [deleteCameraError, setDeleteCameraError] = useState('')
+  const [deleteCameraResult, setDeleteCameraResult] = useState('')
   const [selectedRootIds, setSelectedRootIds] = useState<number[]>([])
   const [selectedCameraIds, setSelectedCameraIds] = useState<number[]>([])
   const [selectedDates, setSelectedDates] = useState<string[]>([])
@@ -107,12 +114,15 @@ export default function SettingsPage() {
       setChildAloneConfidence(String(settings.childAloneConfidence ?? settings.child_alone_confidence ?? '0.8'))
       setStrangerNearChildDistanceRatio(String(settings.strangerNearChildDistanceRatio ?? settings.stranger_near_child_distance_ratio ?? '0.15'))
       setStrangerNearChildConfidence(String(settings.strangerNearChildConfidence ?? settings.stranger_near_child_confidence ?? '0.7'))
+      setDangerMinEventFrames(String(settings.dangerMinEventFrames ?? settings.danger_min_event_frames ?? '2'))
+      setDangerFallMinDurationSec(String(settings.dangerFallMinDurationSec ?? settings.danger_fall_min_duration_sec ?? '3'))
+      setDangerZoneMinDurationSec(String(settings.dangerZoneMinDurationSec ?? settings.danger_zone_min_duration_sec ?? '1'))
+      setDangerStillMinDurationSec(String(settings.dangerStillMinDurationSec ?? settings.danger_still_min_duration_sec ?? '60'))
       setInferenceBackendMode(String(settings.inferenceBackendMode ?? settings.inference_backend_mode ?? 'auto'))
       setInferenceGpuDeviceId(String(settings.inferenceGpuDeviceId ?? settings.inference_gpu_device_id ?? ''))
       setInferenceGpuDeviceName(String(settings.inferenceGpuDeviceName ?? settings.inference_gpu_device_name ?? ''))
       setGpuDevices(devices || { devices: [] })
       setMaxGpuWorkers(String(settings.maxGpuWorkers ?? '1'))
-      setPassword(String(settings.password ?? ''))
       setRetentionDays(String(settings.retentionDays ?? '90'))
       setThumbnailRetention(String(settings.thumbnailRetention ?? '30'))
       setIdentityCategories(normalizeIdentityCategories(settings.identityCategories))
@@ -156,11 +166,14 @@ export default function SettingsPage() {
         child_alone_confidence: Number(childAloneConfidence),
         stranger_near_child_distance_ratio: Number(strangerNearChildDistanceRatio),
         stranger_near_child_confidence: Number(strangerNearChildConfidence),
+        danger_min_event_frames: Number(dangerMinEventFrames),
+        danger_fall_min_duration_sec: Number(dangerFallMinDurationSec),
+        danger_zone_min_duration_sec: Number(dangerZoneMinDurationSec),
+        danger_still_min_duration_sec: Number(dangerStillMinDurationSec),
         inference_backend_mode: inferenceBackendMode,
         inference_gpu_device_id: inferenceGpuDeviceId,
         inference_gpu_device_name: inferenceGpuDeviceName,
         max_gpu_workers: Number(maxGpuWorkers),
-        password,
         retention_days: Number(retentionDays),
         thumbnail_retention: Number(thumbnailRetention),
         identity_categories: identityCategories.map((category) => ({
@@ -254,21 +267,48 @@ export default function SettingsPage() {
     }
   }
 
+  async function handleDeleteCamera() {
+    if (!cameraToDelete?.id) return
+    setBusyAction(`delete-camera-${cameraToDelete.id}`)
+    setDeleteCameraError('')
+    setDeleteCameraResult('')
+    try {
+      const response = await deleteCamera(Number(cameraToDelete.id))
+      const deleted = response.deleted || {}
+      setDeleteCameraResult(
+        `已删除 ${deleted.videoFiles || 0} 个录像索引、${deleted.detections || 0} 条检测、${deleted.events || 0} 个危险事件。真实视频文件未删除。`,
+      )
+      setCameraToDelete(null)
+      const [refreshedCameras, candidates] = await Promise.all([
+        getCameras(),
+        getScanCandidates().catch(() => ({ videoRoots: [] })),
+      ])
+      setCameras(refreshedCameras)
+      setScanCandidates(Array.isArray(candidates.videoRoots) ? candidates.videoRoots : [])
+    } catch (err) {
+      setDeleteCameraError(err instanceof Error ? err.message : '删除摄像头失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
   const candidateCameras = useMemo(() => {
-    const byName = new Map<string, { rootId: number; rootName: string; name: string; dates: string[] }>()
+    const byName = new Map<string, { rootId: number; rootName: string; name: string; dates: string[]; cameraId?: number }>()
     scanCandidates.forEach((root: any) => {
       ;(root.cameras || []).forEach((camera: any) => {
         const key = `${root.id}:${camera.name}`
+        const realCamera = cameras.find((item) => item.name === camera.name && item.rootId === root.id)
         byName.set(key, {
           rootId: root.id,
           rootName: root.name,
           name: camera.name,
           dates: Array.isArray(camera.dates) ? camera.dates : [],
+          cameraId: realCamera?.id,
         })
       })
     })
     return Array.from(byName.values())
-  }, [scanCandidates])
+  }, [scanCandidates, cameras])
 
   const availableDates = useMemo(() => {
     const values = new Set<string>()
@@ -409,9 +449,6 @@ export default function SettingsPage() {
             <FormRow label="最大并发">
               <input value={maxGpuWorkers} onChange={(e) => setMaxGpuWorkers(e.target.value)} style={formInput} />
             </FormRow>
-            <FormRow label="访问密码">
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} style={formInput} />
-            </FormRow>
             <FormRow label="保留天数">
               <input value={retentionDays} onChange={(e) => setRetentionDays(e.target.value)} style={formInput} />
             </FormRow>
@@ -534,6 +571,42 @@ export default function SettingsPage() {
               step={0.01}
               onChange={setStrangerNearChildConfidence}
               help="控制陌生人靠近儿童事件的输出置信度。修改后需要重新分析视频。"
+            />
+            <TunedNumber
+              label="危险事件最少命中帧数"
+              value={dangerMinEventFrames}
+              min={1}
+              max={10}
+              step={1}
+              onChange={setDangerMinEventFrames}
+              help="同一人形轨迹至少连续命中这些帧才会生成危险事件。调高后更保守，能减少单帧误报。修改后需要重新检测。"
+            />
+            <TunedNumber
+              label="跌倒/躺倒最短持续秒数"
+              value={dangerFallMinDurationSec}
+              min={0}
+              max={300}
+              step={1}
+              onChange={setDangerFallMinDurationSec}
+              help="跌倒候选必须持续达到该秒数才会生成事件。建议保持 3 秒以上以减少误报。修改后需要重新检测。"
+            />
+            <TunedNumber
+              label="危险区域进入最短持续秒数"
+              value={dangerZoneMinDurationSec}
+              min={0}
+              max={300}
+              step={1}
+              onChange={setDangerZoneMinDurationSec}
+              help="儿童轨迹进入摄像头危险区域达到该秒数才会生成事件。修改后需要重新检测。"
+            />
+            <TunedNumber
+              label="长时间静止最短持续秒数"
+              value={dangerStillMinDurationSec}
+              min={5}
+              max={3600}
+              step={5}
+              onChange={setDangerStillMinDurationSec}
+              help="同一人形轨迹移动很少且持续达到该秒数才会生成长时间静止事件。修改后需要重新检测。"
             />
           </Panel>
 
@@ -662,8 +735,12 @@ export default function SettingsPage() {
               items={candidateCameras
                 .filter((camera) => selectedRootIds.length === 0 || selectedRootIds.includes(camera.rootId))
                 .map((camera) => {
-                  const realCamera = cameras.find((item) => item.name === camera.name && item.rootId === camera.rootId)
-                  return { id: realCamera?.id || `${camera.rootId}:${camera.name}`, label: `${camera.name} @ ${camera.rootName}` }
+                  const disabled = !camera.cameraId
+                  return {
+                    id: camera.cameraId || `${camera.rootId}:${camera.name}`,
+                    label: `${camera.name} @ ${camera.rootName}${disabled ? ' · 请先扫描入库' : ''}`,
+                    disabled,
+                  }
                 })}
               selected={selectedCameraIds}
               onToggle={(id) => {
@@ -723,14 +800,32 @@ export default function SettingsPage() {
           <Panel title="已识别摄像头" icon={<Video size={16} color="var(--accent-blue)" />}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {cameras.length > 0 ? cameras.map((camera) => (
-                <div key={camera.id} style={eventRow}>
-                  <div style={{ fontSize: 13, fontWeight: 500 }}>{camera.name}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    root_id={camera.rootId || 0} · {camera.enabled ? '已启用' : '已停用'}
+                <div key={camera.id} style={{ ...eventRow, display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>{camera.name}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      root_id={camera.rootId || 0} · {camera.enabled ? '已启用' : '已停用'}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteCameraError('')
+                      setDeleteCameraResult('')
+                      setCameraToDelete(camera)
+                    }}
+                    disabled={busyAction === `delete-camera-${camera.id}`}
+                    style={dangerBtn}
+                    title="从 AiCam 删除摄像头索引和识别结果"
+                  >
+                    <Trash2 size={14} /> 删除
+                  </button>
                 </div>
               )) : <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>尚未识别到摄像头</div>}
             </div>
+            {deleteCameraResult && (
+              <div style={{ ...successBox, marginTop: 12 }}>{deleteCameraResult}</div>
+            )}
           </Panel>
 
           <Panel title="存储信息" icon={<HardDrive size={16} color="var(--accent-blue)" />}>
@@ -740,6 +835,34 @@ export default function SettingsPage() {
           </Panel>
         </div>
       </div>
+      {cameraToDelete && (
+        <div style={modalBackdrop}>
+          <div style={modalCard}>
+            <h3 style={{ margin: '0 0 10px', fontSize: 18 }}>确认删除摄像头</h3>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.7 }}>
+              将从 AiCam 中删除 <strong style={{ color: 'var(--text-primary)' }}>{cameraToDelete.name}</strong> 的录像索引、分析任务、人脸/人形检测、危险事件和摘要统计。
+              <br />
+              这不会删除录像目录中的真实视频文件；后续重新扫描同一目录时，该摄像头可能再次被发现。
+            </div>
+            {deleteCameraError && (
+              <div style={{ ...errorBox, marginTop: 12 }}>{deleteCameraError}</div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
+              <button type="button" onClick={() => setCameraToDelete(null)} style={actionBtn}>
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteCamera()}
+                disabled={busyAction === `delete-camera-${cameraToDelete.id}`}
+                style={dangerPrimaryBtn}
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -814,7 +937,7 @@ function ChoiceGrid({
   selected,
   onToggle,
 }: {
-  items: Array<{ id: number | string; label: string }>
+  items: Array<{ id: number | string; label: string; disabled?: boolean }>
   selected: Array<number | string>
   onToggle: (id: number | string) => void
 }) {
@@ -826,14 +949,15 @@ function ChoiceGrid({
       {items.map((item) => {
         const active = selected.includes(item.id)
         return (
-          <button key={String(item.id)} onClick={() => onToggle(item.id)} style={{
+          <button key={String(item.id)} disabled={item.disabled} onClick={() => onToggle(item.id)} style={{
             padding: '6px 10px',
             borderRadius: 6,
             border: `1px solid ${active ? 'var(--accent-blue)' : 'var(--border-color)'}`,
             background: active ? 'rgba(75,131,255,0.12)' : 'transparent',
-            color: active ? 'var(--accent-blue)' : 'var(--text-secondary)',
+            color: item.disabled ? 'var(--text-muted)' : active ? 'var(--accent-blue)' : 'var(--text-secondary)',
             fontSize: 12,
-            cursor: 'pointer',
+            cursor: item.disabled ? 'not-allowed' : 'pointer',
+            opacity: item.disabled ? 0.55 : 1,
           }}>
             {item.label}
           </button>
@@ -854,6 +978,19 @@ const actionBtn: React.CSSProperties = {
   color: 'var(--text-secondary)',
   cursor: 'pointer',
   fontSize: 12,
+}
+
+const dangerBtn: React.CSSProperties = {
+  ...actionBtn,
+  borderColor: 'rgba(248,113,113,0.35)',
+  color: 'var(--accent-red)',
+}
+
+const dangerPrimaryBtn: React.CSSProperties = {
+  ...actionBtn,
+  borderColor: 'rgba(248,113,113,0.45)',
+  background: 'rgba(248,113,113,0.14)',
+  color: 'var(--accent-red)',
 }
 
 const smallBtn: React.CSSProperties = {
@@ -911,6 +1048,19 @@ const errorBox: React.CSSProperties = {
   fontSize: 12,
 }
 
+const successBox: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  padding: '10px 12px',
+  borderRadius: 8,
+  marginBottom: 16,
+  background: 'rgba(52,211,153,0.08)',
+  border: '1px solid rgba(52,211,153,0.25)',
+  color: 'var(--accent-green)',
+  fontSize: 12,
+}
+
 const infoBox: React.CSSProperties = {
   marginTop: 12,
   padding: '10px 12px',
@@ -926,4 +1076,24 @@ const eventRow: React.CSSProperties = {
   borderRadius: 8,
   border: '1px solid var(--border-color)',
   background: 'var(--bg-tertiary)',
+}
+
+const modalBackdrop: React.CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  zIndex: 50,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 24,
+  background: 'rgba(0,0,0,0.55)',
+}
+
+const modalCard: React.CSSProperties = {
+  width: 'min(520px, 100%)',
+  borderRadius: 10,
+  border: '1px solid var(--border-color)',
+  background: 'var(--bg-secondary)',
+  padding: 20,
+  boxShadow: '0 24px 80px rgba(0,0,0,0.35)',
 }

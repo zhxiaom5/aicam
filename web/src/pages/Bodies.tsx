@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Check,
   Link2,
@@ -15,6 +15,7 @@ import {
   getBodies,
   getBodyChart,
   getPersons,
+  getSearchBodies,
   getSettings,
   linkBodyToFace,
   mergeBodies,
@@ -24,6 +25,7 @@ import {
 } from "../lib/api";
 import AppearanceTrend from "../components/AppearanceTrend";
 import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
+import type { DetectionResult } from "../lib/types";
 
 function BodyChart({
   bodyId,
@@ -50,7 +52,9 @@ function BodyChart({
 
 export default function BodiesPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [bodies, setBodies] = useState<any[]>([]);
+  const [rawBodies, setRawBodies] = useState<DetectionResult[]>([]);
   const [persons, setPersons] = useState<any[]>([]);
   const [categories, setCategories] = useState<IdentityCategory[]>([]);
   const [query, setQuery] = useState("");
@@ -61,10 +65,42 @@ export default function BodiesPage() {
   const [mergeTargetId, setMergeTargetId] = useState<number | null>(null);
   const [mergeError, setMergeError] = useState("");
   const [mergeRunning, setMergeRunning] = useState(false);
+  const [clusterView, setClusterView] = useState<"clustered" | "raw">(() =>
+    searchParams.get("view") === "raw" ? "raw" : "clustered",
+  );
+
+  const load = useCallback(async () => {
+    const [bodyData, rawData, personData, settings] = await Promise.all([
+      clusterView === "clustered" ? getBodies().catch(() => []) : Promise.resolve([]),
+      clusterView === "raw"
+        ? getSearchBodies({ view: "raw", page_size: "200" })
+            .then((data) => (Array.isArray(data?.results) ? data.results : []))
+            .catch(() => [])
+        : Promise.resolve([]),
+      getPersons().catch(() => []),
+      getSettings().catch(() => ({})),
+    ]);
+    setBodies(Array.isArray(bodyData) ? bodyData : []);
+    setRawBodies(Array.isArray(rawData) ? rawData : []);
+    setPersons(Array.isArray(personData) ? personData : []);
+    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
+  }, [clusterView]);
 
   useEffect(() => {
-    void load();
-  }, []);
+    const handle = window.requestAnimationFrame(() => {
+      void load();
+    });
+    return () => window.cancelAnimationFrame(handle);
+  }, [load]);
+
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    if (clusterView === "raw") next.set("view", "raw");
+    else next.delete("view");
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [clusterView, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (!previewBody) return;
@@ -76,17 +112,6 @@ export default function BodiesPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [previewBody]);
-
-  async function load() {
-    const [bodyData, personData, settings] = await Promise.all([
-      getBodies().catch(() => []),
-      getPersons().catch(() => []),
-      getSettings().catch(() => ({})),
-    ]);
-    setBodies(Array.isArray(bodyData) ? bodyData : []);
-    setPersons(Array.isArray(personData) ? personData : []);
-    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
-  }
 
   async function saveBody(
     body: any,
@@ -150,6 +175,11 @@ export default function BodiesPage() {
   const filtered = bodies.filter((item) =>
     item.label.toLowerCase().includes(query.toLowerCase()),
   );
+  const filteredRawBodies = rawBodies.filter((body) =>
+    `${body.identityLabel || ""} ${body.cameraName || ""} ${body.fileName || ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
 
   return (
     <div>
@@ -173,12 +203,17 @@ export default function BodiesPage() {
             查看人形候选身份、人工打标并关联到人脸身份
           </p>
         </div>
-        {selectedIds.length >= 2 && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <ViewSwitch value={clusterView} onChange={setClusterView} />
+        {clusterView === "clustered" && selectedIds.length >= 2 && (
           <button onClick={openMergeDialog} style={actionBtn}>
             <Merge size={14} /> 批量合并 {selectedIds.length} 组
           </button>
         )}
+        </div>
       </div>
+
+      <ViewExplain view={clusterView} />
 
       <div
         style={{
@@ -210,7 +245,20 @@ export default function BodiesPage() {
           gap: 12,
         }}
       >
-        {filtered.length > 0 ? (
+        {clusterView === "raw" ? (
+          filteredRawBodies.length > 0 ? (
+            filteredRawBodies.map((body) => (
+              <RawBodyCard
+                key={body.rawDetectionId || body.id}
+                body={body}
+                onPreview={() => setPreviewBody({ label: body.identityLabel || "原始人形", thumbnailUrl: toThumbnailUrl(body.thumbnailUrl) })}
+                onOpen={() => navigate(`/search?mode=body&view=raw&camera_id=${body.cameraId || ""}&date_from=${String(body.timestamp || "").slice(0, 10)}&date_to=${String(body.timestamp || "").slice(0, 10)}`)}
+              />
+            ))
+          ) : (
+            <EmptyState text="暂无原始人形检测样本" />
+          )
+        ) : filtered.length > 0 ? (
           filtered.map((body) => {
             const thumbnailUrl = body.thumbnailPath ? toThumbnailUrl(body.thumbnailPath) : "";
             return (
@@ -541,11 +589,143 @@ export default function BodiesPage() {
   );
 }
 
+function ViewSwitch({
+  value,
+  onChange,
+}: {
+  value: "clustered" | "raw";
+  onChange: (value: "clustered" | "raw") => void;
+}) {
+  return (
+    <div style={switchStyle}>
+      <button
+        type="button"
+        onClick={() => onChange("clustered")}
+        style={{
+          ...switchButtonStyle,
+          background: value === "clustered" ? "var(--accent-blue)" : "transparent",
+          color: value === "clustered" ? "#fff" : "var(--text-secondary)",
+        }}
+      >
+        聚类后
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange("raw")}
+        style={{
+          ...switchButtonStyle,
+          background: value === "raw" ? "var(--accent-blue)" : "transparent",
+          color: value === "raw" ? "#fff" : "var(--text-secondary)",
+        }}
+      >
+        聚类前
+      </button>
+    </div>
+  );
+}
+
+function ViewExplain({ view }: { view: "clustered" | "raw" }) {
+  return (
+    <div style={explainStyle}>
+      {view === "raw"
+        ? "聚类前显示逐帧原始人形检测样本，用于排查漏聚类、误聚类或阈值过严；这些样本不是最终人形身份，因此不能编辑、分类、绑定人脸或合并。"
+        : "聚类后显示按人形 ReID 和连续出现片段聚合后的候选身份，适合人工打标、合并、绑定人脸和统计。"}
+    </div>
+  );
+}
+
+function RawBodyCard({
+  body,
+  onPreview,
+  onOpen,
+}: {
+  body: DetectionResult;
+  onPreview: () => void;
+  onOpen: () => void;
+}) {
+  return (
+    <div style={panelStyle}>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+        <button
+          type="button"
+          onClick={onPreview}
+          disabled={!body.thumbnailUrl}
+          style={{ padding: 0, border: 0, background: "transparent", cursor: body.thumbnailUrl ? "zoom-in" : "default" }}
+        >
+          {body.thumbnailUrl ? (
+            <img src={toThumbnailUrl(body.thumbnailUrl)} alt={body.identityLabel || "原始人形"} style={rawThumbStyle} />
+          ) : (
+            <div style={{ ...rawThumbStyle, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <PersonStanding size={24} color="var(--accent-green)" />
+            </div>
+          )}
+        </button>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>{body.identityLabel || "原始人形"}</div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            {body.clusteredIdentityLabel ? `已归入 ${body.clusteredIdentityLabel}` : "未归入身份"}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            {body.cameraName} · {new Date(body.timestamp).toLocaleString("zh-CN")}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            置信度 {Math.round((body.confidence || 0) * 100)}% · 帧偏移 {Math.round(body.frameOffsetSec || 0)} 秒
+          </div>
+        </div>
+      </div>
+      <button onClick={onOpen} style={{ ...actionBtn, marginTop: 12, width: "100%", justifyContent: "center" }}>
+        <Video size={14} /> 查看录像
+      </button>
+    </div>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return <div style={{ ...panelStyle, color: "var(--text-muted)", fontSize: 12 }}>{text}</div>;
+}
+
 const panelStyle: React.CSSProperties = {
   background: "var(--bg-secondary)",
   borderRadius: 10,
   border: "1px solid var(--border-color)",
   padding: 16,
+};
+
+const switchStyle: React.CSSProperties = {
+  display: "flex",
+  padding: 4,
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-secondary)",
+};
+
+const switchButtonStyle: React.CSSProperties = {
+  border: "none",
+  borderRadius: 6,
+  padding: "6px 10px",
+  fontSize: 12,
+  cursor: "pointer",
+};
+
+const explainStyle: React.CSSProperties = {
+  marginBottom: 16,
+  padding: "10px 12px",
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-secondary)",
+  color: "var(--text-muted)",
+  fontSize: 12,
+  lineHeight: 1.6,
+};
+
+const rawThumbStyle: React.CSSProperties = {
+  width: 120,
+  height: 120,
+  borderRadius: 14,
+  objectFit: "contain",
+  border: "1px solid var(--border-color)",
+  background: "#0a0a0a",
+  display: "block",
 };
 
 const inputStyle: React.CSSProperties = {

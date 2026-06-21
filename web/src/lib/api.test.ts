@@ -75,6 +75,37 @@ describe('getEvents', () => {
     )
   })
 
+  it('normalizes paged event responses for management pages', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          total: 1,
+          page: 1,
+          page_size: 50,
+          results: [
+            {
+              id: 2,
+              camera_name: '客厅',
+              event_type: 'fall',
+              severity: 'medium',
+              start_time: '2026-06-16T04:00:00Z',
+              person_labels: null,
+              snapshot_url: 'event-2.jpg',
+            },
+          ],
+        }),
+      }),
+    )
+
+    const events = await getEvents()
+
+    expect(events).toHaveLength(1)
+    expect(events[0].personLabels).toEqual([])
+    expect(events[0].snapshotUrl).toBe('/api/thumbnails?path=event-2.jpg')
+  })
+
   it('parses structured summary content from JSON strings', async () => {
     vi.stubGlobal(
       'fetch',

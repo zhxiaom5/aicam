@@ -29,7 +29,7 @@ test.describe('AiCam UI E2E', () => {
 
   test('[TC-EVT-051] Events page loads from dashboard action', async ({ page }) => {
     await page.goto('/')
-    await page.getByRole('button', { name: '查看全部事件' }).click()
+    await page.getByRole('button', { name: '查看全部危险事件' }).click()
     await expect(page.getByRole('heading', { name: '事件记录', level: 2 })).toBeVisible({ timeout: 10000 })
   })
 })

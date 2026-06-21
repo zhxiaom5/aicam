@@ -1,16 +1,19 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Check, Merge, Pencil, Search, Users, Video, X } from "lucide-react";
 import AppearanceTrend from "../components/AppearanceTrend";
 import {
   getSettings,
   getPersonChart,
   getPersons,
+  getSearchFaces,
   getSystemStatus,
   mergePersons,
+  toThumbnailUrl,
   updatePerson,
 } from "../lib/api";
 import { getIdentityCategoryLabel, normalizeIdentityCategories, type IdentityCategory } from "../lib/categories";
+import type { DetectionResult } from "../lib/types";
 
 function PersonChart({
   personId,
@@ -37,7 +40,9 @@ function PersonChart({
 
 export default function PersonsPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [persons, setPersons] = useState<any[]>([]);
+  const [rawFaces, setRawFaces] = useState<DetectionResult[]>([]);
   const [status, setStatus] = useState<any>(null);
   const [categories, setCategories] = useState<IdentityCategory[]>([]);
   const [query, setQuery] = useState("");
@@ -48,10 +53,42 @@ export default function PersonsPage() {
   const [mergeTargetId, setMergeTargetId] = useState<number | null>(null);
   const [mergeError, setMergeError] = useState("");
   const [mergeRunning, setMergeRunning] = useState(false);
+  const [clusterView, setClusterView] = useState<"clustered" | "raw">(() =>
+    searchParams.get("view") === "raw" ? "raw" : "clustered",
+  );
+
+  const load = useCallback(async () => {
+    const [peopleData, rawData, systemStatus, settings] = await Promise.all([
+      clusterView === "clustered" ? getPersons().catch(() => []) : Promise.resolve([]),
+      clusterView === "raw"
+        ? getSearchFaces({ view: "raw", page_size: "200" })
+            .then((data) => (Array.isArray(data?.results) ? data.results : []))
+            .catch(() => [])
+        : Promise.resolve([]),
+      getSystemStatus().catch(() => null),
+      getSettings().catch(() => ({})),
+    ]);
+    setPersons(Array.isArray(peopleData) ? peopleData : []);
+    setRawFaces(Array.isArray(rawData) ? rawData : []);
+    setStatus(systemStatus);
+    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
+  }, [clusterView]);
 
   useEffect(() => {
-    void load();
-  }, []);
+    const handle = window.requestAnimationFrame(() => {
+      void load();
+    });
+    return () => window.cancelAnimationFrame(handle);
+  }, [load]);
+
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    if (clusterView === "raw") next.set("view", "raw");
+    else next.delete("view");
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [clusterView, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (!previewPerson) return;
@@ -63,17 +100,6 @@ export default function PersonsPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [previewPerson]);
-
-  async function load() {
-    const [peopleData, systemStatus, settings] = await Promise.all([
-      getPersons().catch(() => []),
-      getSystemStatus().catch(() => null),
-      getSettings().catch(() => ({})),
-    ]);
-    setPersons(Array.isArray(peopleData) ? peopleData : []);
-    setStatus(systemStatus);
-    setCategories(normalizeIdentityCategories((settings as any).identityCategories));
-  }
 
   async function savePerson(
     person: any,
@@ -137,6 +163,11 @@ export default function PersonsPage() {
   const filtered = persons.filter((person) =>
     person.label.toLowerCase().includes(query.toLowerCase()),
   );
+  const filteredRawFaces = rawFaces.filter((face) =>
+    `${face.identityLabel || ""} ${face.cameraName || ""} ${face.fileName || ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
   const hasAnalysisButNoFaces =
     filtered.length === 0 &&
     status &&
@@ -166,12 +197,17 @@ export default function PersonsPage() {
             查看人脸聚类结果并保存真实标注
           </p>
         </div>
-        {selectedIds.length >= 2 && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <ViewSwitch value={clusterView} onChange={setClusterView} />
+        {clusterView === "clustered" && selectedIds.length >= 2 && (
           <button onClick={openMergeDialog} style={actionBtn}>
             <Merge size={14} /> 批量合并 {selectedIds.length} 人
           </button>
         )}
+        </div>
       </div>
+
+      <ViewExplain view={clusterView} kind="face" />
 
       <div
         style={{
@@ -203,7 +239,20 @@ export default function PersonsPage() {
           gap: 12,
         }}
       >
-        {filtered.length > 0 ? (
+        {clusterView === "raw" ? (
+          filteredRawFaces.length > 0 ? (
+            filteredRawFaces.map((face) => (
+              <RawFaceCard
+                key={face.rawDetectionId || face.id}
+                face={face}
+                onPreview={() => setPreviewPerson({ label: face.identityLabel || "原始人脸", thumbnailUrl: toThumbnailUrl(face.thumbnailUrl) })}
+                onOpen={() => navigate(`/search?mode=face&view=raw&camera_id=${face.cameraId || ""}&date_from=${String(face.timestamp || "").slice(0, 10)}&date_to=${String(face.timestamp || "").slice(0, 10)}`)}
+              />
+            ))
+          ) : (
+            <EmptyState text="暂无原始人脸检测样本" />
+          )
+        ) : filtered.length > 0 ? (
           filtered.map((person) => (
             <div key={person.id} style={panelStyle}>
               <div
@@ -504,11 +553,143 @@ export default function PersonsPage() {
   );
 }
 
+function ViewSwitch({
+  value,
+  onChange,
+}: {
+  value: "clustered" | "raw";
+  onChange: (value: "clustered" | "raw") => void;
+}) {
+  return (
+    <div style={switchStyle}>
+      <button
+        type="button"
+        onClick={() => onChange("clustered")}
+        style={{
+          ...switchButtonStyle,
+          background: value === "clustered" ? "var(--accent-blue)" : "transparent",
+          color: value === "clustered" ? "#fff" : "var(--text-secondary)",
+        }}
+      >
+        聚类后
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange("raw")}
+        style={{
+          ...switchButtonStyle,
+          background: value === "raw" ? "var(--accent-blue)" : "transparent",
+          color: value === "raw" ? "#fff" : "var(--text-secondary)",
+        }}
+      >
+        聚类前
+      </button>
+    </div>
+  );
+}
+
+function ViewExplain({ view }: { view: "clustered" | "raw"; kind: "face" }) {
+  return (
+    <div style={explainStyle}>
+      {view === "raw"
+        ? "聚类前显示逐帧原始人脸检测样本，用于排查漏聚类、误聚类或阈值过严；这些样本不是最终人脸身份，因此不能编辑、分类或合并。"
+        : "聚类后显示按人脸身份和连续出现片段聚合后的管理结果，适合标注、合并、查看录像和统计。"}
+    </div>
+  );
+}
+
+function RawFaceCard({
+  face,
+  onPreview,
+  onOpen,
+}: {
+  face: DetectionResult;
+  onPreview: () => void;
+  onOpen: () => void;
+}) {
+  return (
+    <div style={panelStyle}>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+        <button
+          type="button"
+          onClick={onPreview}
+          disabled={!face.thumbnailUrl}
+          style={{ padding: 0, border: 0, background: "transparent", cursor: face.thumbnailUrl ? "zoom-in" : "default" }}
+        >
+          {face.thumbnailUrl ? (
+            <img src={toThumbnailUrl(face.thumbnailUrl)} alt={face.identityLabel || "原始人脸"} style={rawThumbStyle} />
+          ) : (
+            <div style={{ ...rawThumbStyle, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Users size={24} color="var(--accent-blue)" />
+            </div>
+          )}
+        </button>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>{face.identityLabel || "原始人脸"}</div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            {face.clusteredIdentityLabel ? `已归入 ${face.clusteredIdentityLabel}` : "未归入身份"}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            {face.cameraName} · {new Date(face.timestamp).toLocaleString("zh-CN")}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            置信度 {Math.round((face.confidence || 0) * 100)}% · 帧偏移 {Math.round(face.frameOffsetSec || 0)} 秒
+          </div>
+        </div>
+      </div>
+      <button onClick={onOpen} style={{ ...actionBtn, marginTop: 12, width: "100%", justifyContent: "center" }}>
+        <Video size={14} /> 查看录像
+      </button>
+    </div>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return <div style={{ ...panelStyle, color: "var(--text-muted)", fontSize: 12 }}>{text}</div>;
+}
+
 const panelStyle: React.CSSProperties = {
   background: "var(--bg-secondary)",
   borderRadius: 10,
   border: "1px solid var(--border-color)",
   padding: 16,
+};
+
+const switchStyle: React.CSSProperties = {
+  display: "flex",
+  padding: 4,
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-secondary)",
+};
+
+const switchButtonStyle: React.CSSProperties = {
+  border: "none",
+  borderRadius: 6,
+  padding: "6px 10px",
+  fontSize: 12,
+  cursor: "pointer",
+};
+
+const explainStyle: React.CSSProperties = {
+  marginBottom: 16,
+  padding: "10px 12px",
+  borderRadius: 8,
+  border: "1px solid var(--border-color)",
+  background: "var(--bg-secondary)",
+  color: "var(--text-muted)",
+  fontSize: 12,
+  lineHeight: 1.6,
+};
+
+const rawThumbStyle: React.CSSProperties = {
+  width: 120,
+  height: 120,
+  borderRadius: 14,
+  objectFit: "contain",
+  border: "1px solid var(--border-color)",
+  background: "#0a0a0a",
+  display: "block",
 };
 
 const inputStyle: React.CSSProperties = {

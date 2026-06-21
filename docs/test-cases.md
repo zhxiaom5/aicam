@@ -10,6 +10,119 @@
 
 ---
 
+## Code Review 回归测试组（2026-06-21）
+
+## TC-REVIEW-001: 录像索引幂等与任务去重 [ ]
+
+- **关联**: FEAT-001, FEAT-012
+- **层级**: 数据库集成测试
+- **前置条件**: 同一摄像头、同一路径录像被 scanner 或 watcher 重复提交
+- **步骤**:
+  1. 对相同 `(camera_id, file_path)` 调用两次录像入库
+  2. 对同一个 `video_file_id` 多次确保分析任务
+- **期望结果**: 只保留 1 条 `video_files`，只存在 1 条 pending/processing 分析任务
+- **覆盖风险**: 重复扫描导致任务管理膨胀、批量重检重复处理同一录像
+
+## TC-REVIEW-002: 事件精确关联录像 [ ]
+
+- **关联**: FEAT-008, FEAT-009
+- **层级**: 数据库集成测试
+- **前置条件**: 危险事件由某个视频的 detection 触发
+- **步骤**:
+  1. 插入录像、检测帧和事件
+  2. 查询事件列表和 overlay 数据
+- **期望结果**: `events.video_file_id` 为真实录像 id，事件检索和 overlay 优先按该 id 定位，不依赖时间窗猜测
+- **覆盖风险**: 同摄像头同时间多录像、事件跳错视频、重跑清理误删其他事件
+
+## TC-REVIEW-003: 重跑与中断恢复清理完整 [ ]
+
+- **关联**: FEAT-009
+- **层级**: 数据库集成测试
+- **前置条件**: 某视频已有 detections、events、identity_appearances、summary 和 processing task
+- **步骤**:
+  1. 调用单视频重跑
+  2. 模拟启动恢复 processing task
+- **期望结果**: 该视频旧 detections/events/appearances/summaries 被清理，计数不叠加，任务重新 pending
+- **覆盖风险**: 重新检测后仍显示旧人脸/人形/危险事件
+
+## TC-REVIEW-004: 原子任务领取 [ ]
+
+- **关联**: FEAT-009
+- **层级**: 数据库集成测试
+- **前置条件**: 同一数据库存在 pending task
+- **步骤**:
+  1. 并发调用 `ClaimNextPendingTask`
+  2. 检查任务状态和领取结果
+- **期望结果**: 同一个 task 只被一个 worker 领取，其余调用拿不到同一任务
+- **覆盖风险**: 多 scheduler 或重复启动导致同一录像并发分析
+
+## TC-REVIEW-005: 状态更新失败可见 [ ]
+
+- **关联**: FEAT-009
+- **层级**: 单元/集成测试
+- **前置条件**: 数据库状态更新失败或目标 task 不存在
+- **步骤**:
+  1. 调用 `UpdateAnalysisTaskStatus`
+  2. 检查返回错误
+- **期望结果**: 调用方收到错误并记录，不再静默继续分析
+- **覆盖风险**: UI 显示 done 但数据库实际没更新
+
+## TC-REVIEW-006: sidecar 模型错误不得假成功 [ ]
+
+- **关联**: FEAT-004, FEAT-008
+- **层级**: 推理测试
+- **前置条件**: person/face/pose 任一模型加载或推理异常
+- **步骤**:
+  1. 调用 `/detect`
+  2. 触发 Analyzer 分析任务
+- **期望结果**: `/detect` 返回结构化 5xx 错误，分析任务进入 error，不产生空检测 done
+- **覆盖风险**: CUDA/模型异常时任务看似完成但人脸、人形、事件全空
+
+## TC-REVIEW-007: 规则引擎真实配置与跌倒误报 [ ]
+
+- **关联**: FEAT-008
+- **层级**: 单元测试
+- **前置条件**: 配置危险区域、身份分类和人形 bbox/pose
+- **步骤**:
+  1. 用 child/stranger/family 分类触发规则
+  2. 输入竖直站立人形和横向躺倒人形
+- **期望结果**: 规则读取真实分类；竖直站立不触发 fall，横向躺倒或 pose 规则触发 fall
+- **覆盖风险**: 空分类导致儿童规则失效、站立人形被误判跌倒
+
+## TC-REVIEW-008: 搜索服务端分页 [ ]
+
+- **关联**: FEAT-003
+- **层级**: 前端/API 测试
+- **前置条件**: 检索结果超过第一页
+- **步骤**:
+  1. Search 页翻到第二页
+  2. 检查 API 请求参数
+- **期望结果**: 请求携带 `page/page_size`，展示服务端返回的 50 条之后结果，不做本地二次 slice
+- **覆盖风险**: 真实结果超过第一页后不可访问
+
+## TC-REVIEW-009: 任务摄像头聚合与批量操作完整性 [ ]
+
+- **关联**: FEAT-009
+- **层级**: API/前端测试
+- **前置条件**: 多摄像头、多日期、多页任务
+- **步骤**:
+  1. 查询 `/api/tasks/summary`
+  2. 在 Tasks 页选择多摄像头并批量重检/重聚合
+- **期望结果**: 摄像头级总数稳定，批量操作覆盖筛选条件下完整日期集合，不限当前页
+- **覆盖风险**: 只处理当前页导致用户点击后“没有效果”
+
+## TC-REVIEW-010: NAS CUDA 离线部署安全 [ ]
+
+- **关联**: FEAT-013
+- **层级**: 部署 smoke test
+- **前置条件**: DSM 7.2.1 + GTX1660，容器不可联网
+- **步骤**:
+  1. 用 `/volume1/disk_for_cam/@TimeLapse:/videos:ro` 启动镜像
+  2. 执行 CUDA self-check 和扫描候选
+  3. 尝试 `0.0.0.0` 空密码启动
+- **期望结果**: CUDA provider 可用，scan candidates 返回真实摄像头；空密码公网绑定 fail-fast
+- **覆盖风险**: NAS 路径挂错、CUDA 启动不可观测、空密码暴露内网服务
+
 ## TC-001: 系统状态接口 [x]
 
 - **关联**: FEAT-009
@@ -33,6 +146,30 @@
 - **期望结果**: 返回 2 个摄像头
 - **覆盖风险**: 数据查询正确性
 - **实现**: api_integration_test.go TestGetCamerasEndpoint
+
+## TC-CAMERA-DELETE-001: 删除摄像头级联清理 AiCam 索引 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 某摄像头已有录像索引、分析任务、人脸/人形/姿态 detections、identity_appearances、危险事件和每日摘要；另一摄像头也有独立数据
+- **步骤**:
+  1. 调用 `DELETE /api/system/cameras/{id}`
+  2. 查询该摄像头关联的 `cameras`、`video_files`、`analysis_tasks`、`detections`、`identity_appearances`、`events`、`summaries`
+  3. 查询另一摄像头的数据
+  4. 检查测试用真实视频文件路径
+- **期望结果**: 被删除摄像头的 AiCam 索引和识别结果全部清理；另一摄像头数据保留；真实视频文件未被删除；返回清理统计
+- **覆盖风险**: 级联删除遗漏、误删其他摄像头、误删真实录像文件
+
+## TC-CAMERA-DELETE-002: 删除正在分析的摄像头被拒绝 [ ]
+
+- **关联**: FEAT-012
+- **层级**: 集成测试
+- **前置条件**: 目标摄像头存在 `analysis_tasks.status='processing'`
+- **步骤**:
+  1. 调用 `DELETE /api/system/cameras/{id}`
+  2. 查询该摄像头和关联录像、任务、检测结果
+- **期望结果**: API 返回 `409`；数据库不发生任何删除；前端展示“正在分析，稍后再删”
+- **覆盖风险**: worker 正在写回时被删除导致脏数据或半删状态
 
 ## TC-003: 人物列表接口 [x]
 
@@ -409,7 +546,7 @@
 
 - **关联**: FEAT-009, FEAT-012
 - **层级**: 部署 / E2E 测试
-- **前置条件**: 宿主机存在 `/volume1/disk_for_cam`，容器挂载为 `/videos:ro`
+- **前置条件**: 宿主机存在 `/volume1/disk_for_cam/@TimeLapse`，容器挂载为 `/videos:ro`
 - **步骤**:
   1. 在设置页添加 `/videos`
   2. 执行路径校验
@@ -478,6 +615,26 @@
   2. 按 category 过滤
 - **期望结果**: 返回真实候选身份、出现次数、关联状态与关联人脸信息
 - **覆盖风险**: 人形管理页数据源缺失或字段不完整
+
+## TC-FACE-021A: 低样本人脸生成可管理候选 [x]
+
+- **前置条件**: 某录像包含少量真实人脸 detections，均已保存 `face_embedding`，但数量低于 `face_min_cluster_samples`
+- **操作步骤**:
+  1. 对该录像执行人脸重新聚合
+  2. 查询 `GET /api/persons`
+  3. 查询 `GET /api/search/faces`
+- **期望结果**: 人脸管理返回至少一个可管理候选身份，检索页也能查到对应 appearance；真实检测不得只出现在检索页而管理页为空
+- **覆盖风险**: sparse 人脸检测被留在 `person_id=NULL`，导致无法标注、合并和进入身份管理
+
+## TC-BODY-021A: 低样本人形生成可管理候选 [x]
+
+- **前置条件**: 某录像包含少量真实人形 detections，均已保存 `body_embedding`，但数量低于 `body_min_cluster_samples`
+- **操作步骤**:
+  1. 对该录像执行人形重新聚合
+  2. 查询 `GET /api/bodies`
+  3. 查询 `GET /api/search/bodies`
+- **期望结果**: 人形管理返回至少一个可管理候选身份，检索页也能查到对应 appearance；真实检测不得只出现在检索页而管理页缺失
+- **覆盖风险**: sparse 人形检测被留在 `body_identity_id=NULL`，导致无法人工打标、合并或绑定人脸身份
 
 ## TC-BODY-022: 人形候选身份编辑与合并 [ ]
 
@@ -1503,6 +1660,61 @@
 - **期望结果**: 不生成人形身份；两条 detection 保留为未归类样本
 - **覆盖风险**: 远景、路人、偶发误检生成大量噪声身份
 
+## TC-DANGER-038: 跌倒规则拒绝单帧误报 [x]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 规则单元测试
+- **前置条件**: 单帧人形 bbox 宽高比超过阈值，但没有连续轨迹证据
+- **步骤**:
+  1. 构造 1 帧 `FrameObservation`
+  2. 调用 `RuleEngine.EvaluateVideo`
+- **期望结果**: 不生成 `fall` 事件
+- **覆盖风险**: 单帧 bbox 异常导致大量跌倒误报
+
+## TC-DANGER-039: 跌倒规则必须达到持续时间 [x]
+
+- **关联**: FEAT-007, FEAT-012
+- **层级**: 规则单元测试
+- **前置条件**: 同一人形轨迹连续 2 帧横向躺倒，持续时间达到 `danger_fall_min_duration_sec`
+- **步骤**:
+  1. 构造同一轨迹 2 帧横向 bbox
+  2. 调用 `RuleEngine.EvaluateVideo`
+- **期望结果**: 生成 1 个 `fall` 事件，包含起止时间、bbox 和 detection_ids
+- **覆盖风险**: 连续轨迹无法聚合或事件重复生成
+
+## TC-DANGER-040: 危险区域只匹配当前摄像头 [x]
+
+- **关联**: FEAT-007
+- **层级**: 规则单元测试
+- **前置条件**: camera 1 和 camera 2 都配置了危险区域，当前视频属于 camera 1
+- **步骤**:
+  1. 构造 child 轨迹落入 camera 2 区域但不落入 camera 1 区域
+  2. 调用 `RuleEngine.EvaluateVideo`
+- **期望结果**: 不生成 `danger_zone`；落入 camera 1 区域时才生成
+- **覆盖风险**: 跨摄像头危险区域串用导致误报
+
+## TC-DANGER-041: 未知身份不触发儿童语义规则 [x]
+
+- **关联**: FEAT-007
+- **层级**: 规则单元测试
+- **前置条件**: 同一人形轨迹分类为 `unknown`
+- **步骤**:
+  1. 构造 unknown 轨迹连续出现
+  2. 调用 `RuleEngine.EvaluateVideo`
+- **期望结果**: 不生成 `child_alone` 或 `stranger_near_child`
+- **覆盖风险**: 未识别身份被错误当成儿童或陌生人
+
+## TC-DANGER-042: 视频完成后聚类结果驱动危险事件 [ ]
+
+- **关联**: FEAT-007
+- **层级**: 集成测试
+- **前置条件**: 视频已写入 person detections，body 聚类后回填 `body_identity_id`，该 body 已绑定人脸身份并分类为 `child`
+- **步骤**:
+  1. 执行 Analyzer 完成该视频检测与聚类
+  2. 查询 `events`
+- **期望结果**: 危险事件在聚类后生成，`events.evidence_json`、`rule_version`、`detection_ids` 均有真实值
+- **覆盖风险**: Analyzer 仍在聚类前用空分类 map 生成事件
+
 ## TC-FACE-021: 人脸 detection 保存 ArcFace embedding [ ]
 
 - **关联**: FEAT-003
@@ -2283,6 +2495,65 @@
   3. 聚焦日期输入框
 - **期望结果**: 支持 `showPicker` 的浏览器会打开原生日期选择器；不支持时仍保留原生 date input 可输入能力
 - **覆盖风险**: 用户只能点很小的日历图标才能选择日期，点击输入框主体没有任何反应
+
+## TC-RAW-062: 搜索接口默认保持聚类后结果 [ ]
+
+- **关联**: FEAT-003, FEAT-004, FEAT-008, FEAT-009
+- **层级**: API 测试
+- **前置条件**: 数据库中同时存在 face/person detections、identity_appearances 和危险事件
+- **步骤**:
+  1. 调用 `/api/search/faces`、`/api/search/bodies`、`/api/search/events`，不传 `view`
+  2. 检查返回结构与现有 clustered 结果一致
+- **期望结果**: 默认仍返回 appearance 或事件段，不因新增 raw 视图破坏现有页面
+- **覆盖风险**: 新增 `view` 参数后导致旧页面和旧 API 调用语义改变
+
+## TC-RAW-063: 人脸和人形 raw 检索返回原始检测样本 [ ]
+
+- **关联**: FEAT-003, FEAT-004, FEAT-009, FEAT-010, FEAT-013
+- **层级**: API / 前端测试
+- **前置条件**: 某录像存在原始 face/person detections，部分已聚类，部分未聚类
+- **步骤**:
+  1. 调用 `/api/search/faces?view=raw`
+  2. 调用 `/api/search/bodies?view=raw`
+  3. 检查返回字段 `raw_detection_id/video_file_id/camera_id/frame_offset_sec/confidence/thumbnail_url/bbox/clustered_identity_id`
+- **期望结果**: raw 结果逐帧返回真实检测样本；已聚类样本展示归属身份，未聚类样本保留为空或未归属文案
+- **覆盖风险**: 检索页看得到原始样本，但管理页解释不了为什么没有聚类身份
+
+## TC-RAW-064: 危险事件 raw 检索返回事件证据帧 [ ]
+
+- **关联**: FEAT-007, FEAT-008, FEAT-009
+- **层级**: API 测试
+- **前置条件**: 危险事件包含 `detection_ids`，旧事件可缺少 `detection_ids`
+- **步骤**:
+  1. 调用 `/api/search/events?view=raw`
+  2. 对有 `detection_ids` 的事件检查 raw 结果来自对应 detections
+  3. 对缺少 `detection_ids` 的事件检查按 `video_file_id + start/end offset` 兜底返回证据帧
+- **期望结果**: raw 事件结果是证据帧，不是最终事件段；字段包含 `event_id/raw_detection_id/bbox/frame_offset_sec`
+- **覆盖风险**: 危险事件聚类前/后概念混淆，用户无法追踪事件证据来源
+
+## TC-RAW-065: 四个页面默认聚类后并支持 URL 恢复 raw 状态 [ ]
+
+- **关联**: FEAT-009, FEAT-010, FEAT-013, FEAT-014
+- **层级**: 前端测试 / E2E 测试
+- **前置条件**: 打开 `/search`、`/persons`、`/bodies`、`/events`
+- **步骤**:
+  1. 不带 `view` 参数打开四个页面
+  2. 点击 `聚类前`
+  3. 刷新页面或直接打开 `?view=raw`
+- **期望结果**: 四个页面默认选中 `聚类后`；切换 raw 后 URL 写入 `view=raw`，刷新后保持 raw 状态
+- **覆盖风险**: 用户切换后刷新丢状态，或默认口径不是最终管理数据
+
+## TC-RAW-066: raw 管理页隐藏身份和事件管理操作 [ ]
+
+- **关联**: FEAT-010, FEAT-013, FEAT-014
+- **层级**: 前端测试
+- **前置条件**: `/persons?view=raw`、`/bodies?view=raw`、`/events?view=raw` 均有 raw 数据
+- **步骤**:
+  1. 检查人脸 raw 卡片
+  2. 检查人形 raw 卡片
+  3. 检查危险事件 raw 证据帧
+- **期望结果**: 人脸/人形 raw 卡片只支持查看录像和查看大图，不展示编辑、分类、合并、绑定；危险事件 raw 不展示“标记已查看”，并说明证据帧不是最终事件
+- **覆盖风险**: 用户把原始检测样本当成可管理身份或最终事件，导致统计口径混乱
 
 
 ## 测试统计

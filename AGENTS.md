@@ -12,10 +12,10 @@ AiCam：群晖 SurveillanceStation GPU 智能分析插件。
 
 ## 运行环境
 
-- NAS：DSM 6.2.3 黑群晖，root 权限
-- GPU：NVIDIA GTX 1060（nvidia-smi 可用，ffmpeg 已可调用 GPU）
-- 部署：Docker + nvidia-docker2（或直接运行单二进制文件）
-- 网络：仅局域网
+- 当前主线：DSM 7.2.1 黑群晖，root 权限，NVIDIA GTX 1660，Docker CUDA 镜像 + Python sidecar CUDA。
+- 兼容目标：DSM 6.2.3 黑群晖，NVIDIA GTX 1060；仅作为兼容部署目标，不阻塞当前主线开发。
+- 录像挂载：宿主机 `/volume1/disk_for_cam/@TimeLapse` 在容器内统一挂载为 `/videos:ro`。
+- 网络：仅局域网；绑定非 loopback 地址时必须配置 `web.password` 或 `AICAM_PASSWORD`。
 
 ## 技术栈
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CheckSquare, ListTodo, RefreshCw, RotateCcw, Square } from 'lucide-react'
-import { batchReaggregateTasks, batchRerunTasks, getCameras, getTasks, reaggregateTask, rerunTask } from '../lib/api'
+import { batchReaggregateTasks, batchRerunTasks, getCameras, getTaskSummaries, reaggregateTask, rerunTask } from '../lib/api'
 import DateInput from '../components/DateInput'
 
 const statusOptions = [
@@ -73,16 +73,15 @@ export default function TasksPage() {
     let active = true
     void (async () => {
       setLoading(true)
-      const data = await getTasks(buildTaskParams(selectedCamera, selectedStatus, selectedDate, page, pageSize)).catch(() => ({
+      const data = await getTaskSummaries(buildTaskParams(selectedCamera, selectedStatus, selectedDate, page, pageSize)).catch(() => ({
         items: [],
         total: 0,
       }))
       if (!active) {
         return
       }
-      const grouped = groupTasksByCamera(Array.isArray(data.items) ? data.items : [])
-      setTasks(grouped)
-      setTotalTasks(grouped.length)
+      setTasks(toTaskSummaryItems(Array.isArray(data.items) ? data.items : []))
+      setTotalTasks(Number(data.total || 0))
       setLoading(false)
     })()
     return () => {
@@ -108,13 +107,12 @@ export default function TasksPage() {
 
   async function loadTasks() {
     setLoading(true)
-    const data = await getTasks(buildTaskParams(selectedCamera, selectedStatus, selectedDate, page, pageSize)).catch(() => ({
+    const data = await getTaskSummaries(buildTaskParams(selectedCamera, selectedStatus, selectedDate, page, pageSize)).catch(() => ({
       items: [],
       total: 0,
     }))
-    const items = groupTasksByCamera(Array.isArray(data.items) ? data.items : [])
-    setTasks(items)
-    setTotalTasks(items.length)
+    setTasks(toTaskSummaryItems(Array.isArray(data.items) ? data.items : []))
+    setTotalTasks(Number(data.total || 0))
     setLoading(false)
   }
 
@@ -481,37 +479,56 @@ function toSelectedTaskMeta(task: TaskItem): SelectedTaskMeta | null {
   }
 }
 
-function groupTasksByCamera(items: TaskItem[]) {
-  const groups = new Map<number, TaskItem[]>()
-  for (const item of items) {
-    if (!item.cameraId || isSystemCameraName(item.cameraName)) {
-      continue
-    }
-    const group = groups.get(item.cameraId) || []
-    group.push(item)
-    groups.set(item.cameraId, group)
-  }
-  return Array.from(groups.values()).map(toCameraTaskGroup).sort((a, b) => {
-    const at = Date.parse(a.createdAt || a.videoStartTime || '') || 0
-    const bt = Date.parse(b.createdAt || b.videoStartTime || '') || 0
-    return bt - at
-  })
+function toTaskSummaryItems(items: any[]): TaskItem[] {
+  return items
+    .filter((item) => item && item.cameraId > 0 && !isSystemCameraName(item.cameraName))
+    .map((item) => {
+      if (!item.latestTask && item.id && item.videoFileId !== undefined) {
+        return {
+          ...item,
+          aggregateDates: [extractDate(item.videoStartTime)].filter(Boolean),
+          taskCount: item.taskCount || 1,
+          videoCount: item.videoCount || 1,
+        }
+      }
+      const latest = item.latestTask || {}
+      const statusCounts = item.statusCounts || {}
+      const dates = Array.isArray(item.dates) ? item.dates.filter(Boolean).sort() : []
+      const status = highestStatusFromCounts(statusCounts, latest.status || 'done')
+      return {
+        id: latest.id || item.cameraId,
+        videoFileId: latest.videoFileId || 0,
+        cameraId: item.cameraId,
+        cameraName: item.cameraName,
+        filePath: latest.filePath || '',
+        fileName: latest.fileName || '',
+        videoStartTime: latest.videoStartTime || '',
+        taskType: latest.taskType || 'analyze',
+        status,
+        priority: latest.priority,
+        retryCount: latest.retryCount,
+        errorMessage: latest.errorMessage,
+        createdAt: latest.createdAt || '',
+        startedAt: latest.startedAt || '',
+        completedAt: latest.completedAt || '',
+        performance: latest.performance,
+        videoCount: item.videoCount || 0,
+        taskCount: item.taskCount || 0,
+        aggregateDates: dates,
+      }
+    })
 }
 
-function toCameraTaskGroup(items: TaskItem[]): TaskItem {
-  const sorted = [...items].sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0))
-  const latest = { ...sorted[0] }
-  const dates = Array.from(new Set(items.map((item) => extractDate(item.videoStartTime)).filter(Boolean))).sort()
+function highestStatusFromCounts(statusCounts: Record<string, number>, fallback: string) {
   const statusRank: Record<string, number> = { processing: 4, pending: 3, error: 2, done: 1 }
-  const highestStatus = [...items].sort((a, b) => (statusRank[b.status] || 0) - (statusRank[a.status] || 0))[0]?.status || latest.status
-  return {
-    ...latest,
-    status: highestStatus,
-    fileName: latest.fileName,
-    videoCount: items.length,
-    taskCount: items.length,
-    aggregateDates: dates,
+  let best = fallback
+  for (const [status, count] of Object.entries(statusCounts)) {
+    if (Number(count || 0) <= 0) continue
+    if ((statusRank[status] || 0) > (statusRank[best] || 0)) {
+      best = status
+    }
   }
+  return best
 }
 
 function isSystemCameraName(name?: string) {

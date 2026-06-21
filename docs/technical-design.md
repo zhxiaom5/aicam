@@ -194,7 +194,11 @@ SurveillanceStation @TimeLapse 目录布局：
 - 人形管理接口：`GET /api/bodies`、`PUT /api/bodies/{id}`、`POST /api/bodies/merge`、`POST /api/bodies/{id}/link-face`、`POST /api/bodies/{id}/unlink-face`
 - 批量合并接口支持 `target_id` 显式指定保留身份；后端必须校验目标身份属于本次选择且未被合并，并在事务内重挂 detections、identity_appearances，重建相关视频 appearance，刷新主身份 appearance 计数
 - 三模式检索接口：`GET /api/search/faces`、`GET /api/search/bodies`、`GET /api/search/events`
+- 三个检索接口统一支持 `view=clustered|raw`，默认 `clustered` 保持现有 appearance/event 段结果；`raw` 返回原始 evidence 级结果，用于排查检测样本为何没有进入聚类身份或最终事件
 - 当未传具体 `person_id` / `body_id` 过滤时，检索接口除了返回已聚类身份的 `identity_appearances`，还必须把未聚类 detection 现场聚合成“未识别人脸 / 未识别人形” appearance 一并返回
+- `GET /api/search/faces?view=raw` 返回 `detections.detection_type='face'` 的帧级样本，包含 `raw_detection_id/video_file_id/camera_id/frame_offset_sec/confidence/thumbnail_url/bbox/clustered_identity_id/clustered_identity_label`
+- `GET /api/search/bodies?view=raw` 返回 `detections.detection_type='person'` 的帧级样本，支持按 `body_id/linked_person_id/camera_id/date_from/date_to` 过滤；该视图只用于证据排查，不作为人形身份管理对象
+- `GET /api/search/events?view=raw` 返回危险事件的证据帧，优先使用 `events.detection_ids` 反查 detections；旧数据缺少 `detection_ids` 时按 `video_file_id + start/end offset` 兜底查询附近 detection，仍需标记为 raw evidence
 - 左侧主导航应包含 `/events` 一级入口，展示名称为“危险事件”
 - 前端路由约定：`/search?mode=face&person_id={id}`、`/search?mode=body&body_id={id}` 与 `/search?mode=event&event_id={id}` 可直接打开带预筛选条件的录像检索页面
 - 录像检索的 `event` 模式使用 `/api/search/events`，支持 `event_type/severity/reviewed/camera_id/date_from/date_to` 过滤，前端适配为统一结果卡片并使用 `overlayMode=event` 播放真实命中框
@@ -664,6 +668,10 @@ Pillow>=10.0
 
 摄像头列表及分析状态。摄像头从 `@TimeLapse/` 目录自动发现，存入 SQLite。
 
+#### DELETE /api/system/cameras/{id}
+
+从 AiCam 当前数据库中移除摄像头。后端必须在单个事务内删除该摄像头关联的录像索引、分析任务、detections、identity appearances、危险事件和摘要，并刷新人脸/人形 identity 的 appearance 计数；如果某个 identity 已没有任何剩余 detection/appearance，则一并清理。该接口只删除 AiCam 生成的数据和索引，绝不能删除录像目录中的真实视频文件。若该摄像头存在 `processing` 分析任务，返回 `409` 并保持数据库不变。
+
 #### POST /api/system/rescan
 
 触发录像目录重新扫描，支持按 `root_ids`、`camera_ids`、`dates` 过滤历史补扫描。
@@ -822,6 +830,7 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 - appearance 记录保存 `start_time/end_time/start_offset_sec/end_offset_sec/duration_sec/detection_count/best_detection_id/confidence/thumbnail_path`
 - `persons.face_count` 与 `body_identities.appearance_count` 由 appearance 数回写，不再按帧级 detection 递增
 - 录像检索默认返回 appearance 级结果，点击播放跳转到 `start_offset_sec`
+- 录像检索、人脸管理、人形管理和危险事件管理的前端默认展示 `view=clustered`；切到 `view=raw` 时必须显示说明文案，明确 raw 是逐帧或证据级排查视图，不支持身份编辑、分类、合并或事件已查看等管理操作
 - 前端播放器消费 `start_offset_sec/end_offset_sec/duration_sec`：默认 seek 到 `start_offset_sec`，并在进度条上叠加命中区间高亮，帮助用户理解该人脸/人形/危险事件在整段录像中的真实持续范围；当结果只有单帧或 `start_offset_sec=end_offset_sec` 时，前端按最小 1 秒采样窗口展示高亮，避免命中区间在控制条上不可见
 - 前端播放器提供统一播放速度控制，速度档位为 `0.25x/0.5x/0.75x/1x/1.5x/2x/4x/8x/16x`；控件由左侧慢放按钮、中央当前速度、右侧快放按钮组成，切换后必须同步设置原生 `<video>.playbackRate`
 - 前端播放器额外消费 `GET /api/videos/{id}/overlay` 返回的逐帧检测框时间线：人脸/人形模式按 `appearance_id` 反查对应 appearance 时间段内的 detections，危险事件模式按 `event_id` 优先使用事件自身触发对象 `bbox`，其次取 `detection_ids`，为空时按事件时间窗回退到该录像内的人形 detections；播放器仅显示“当前命中结果”的框，并且只在当前播放时间落入命中区间时显示；命中区间外必须隐藏 overlay，避免在非检测时间误导用户
@@ -842,14 +851,14 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 
 #### 阶段 4: 危险动作规则引擎
 
-在 Go 端运行规则引擎（与推理平台无关）：
+在 Go 端运行视频级规则引擎（与推理平台无关）。Analyzer 不再逐帧立即写入风险事件，而是在视频所有 detections 写入并完成 face/body 聚类后，从 `detections` 读取已回填的 `body_identity_id`、已绑定人脸身份和分类，构造 `FrameObservation`，再按 IoU / body identity 将同一人形关联成 `PersonTrack`。规则引擎只基于连续轨迹段生成事件。
 
-1. **危险区域进入**: 儿童人脸匹配 child 类别 + 人形中心点落在用户定义的多边形内
-2. **攀爬**: 肩部关键点 Y 坐标 < 画面 30% 高度 + 持续 > 3 秒
-3. **跌倒/躺倒**: 人形宽高比 > 1.5 或 < 0.4 + 髋部关键点 Y > 画面 80% + 持续 > 5 秒
-4. **长时间静止**: 连续 N 帧人形中心点移动 < 阈值 + 持续 > 30 秒
-5. **孩子独自出现**: 画面中仅检测到 child 类别人物，无 family 类别
-6. **陌生人靠近孩子**: child 人脸边界框与 stranger 人脸边界框中心距离 < 画面宽度的 15%
+1. **危险区域进入**: 仅使用当前 `camera_id` 的危险区域，多边形命中点采用人形脚点/底部中心点；必须是明确 `child` 分类的轨迹，且达到最小命中帧数和持续时间
+2. **攀爬**: v1 保留为区域/姿态规则入口；未配置攀爬区域时不应仅靠单帧 bbox 生成攀爬事件
+3. **跌倒/躺倒**: 同一人形轨迹持续满足横向 bbox 比例阈值才触发；单帧异常不触发，竖直站立不触发
+4. **长时间静止**: 同一人形轨迹持续时间超过阈值，且中心点移动距离小于画面尺度阈值才触发
+5. **孩子独自出现**: 只基于明确 `child` / `family` / `stranger` 分类判断；`unknown` 不触发儿童语义事件
+6. **陌生人靠近孩子**: 必须同时存在明确 `child` 与 `stranger` 轨迹，且二者连续接近达到最小帧数
 
 危险事件识别设置来自系统设置，当前接入并真实生效的字段为：
 
@@ -859,8 +868,14 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 - `child_alone_confidence` 默认 `0.8`
 - `stranger_near_child_distance_ratio` 默认 `0.15`
 - `stranger_near_child_confidence` 默认 `0.7`
+- `danger_min_event_frames` 默认 `2`
+- `danger_fall_min_duration_sec` 默认 `3`
+- `danger_zone_min_duration_sec` 默认 `1`
+- `danger_still_min_duration_sec` 默认 `60`
 
 规则引擎必须从 `GET /api/settings` / `PUT /api/settings` 持久化配置中读取上述字段，而不是继续使用硬编码常量。设置修改后只影响后续重新检测/重新分析任务，不回写历史事件。
+
+`events` 保存聚合后的事件段，必须包含 `video_file_id`、`detection_ids`、`bbox`、`evidence_json`、`rule_version` 和 `review_status`。`evidence_json` 至少记录规则名、触发帧数、起止 offset 和关键阈值，用于事件详情排障和后续误报校准。
 
 ### 5.3 人脸聚类策略
 
@@ -868,7 +883,8 @@ Python sidecar 返回结构化 JSON，Go 将结果写入 SQLite。
 - 人脸算法: 余弦相似度 + DBSCAN，Go 中实现；参数来自系统设置：`face_confidence` 默认 0.65、`face_min_cluster_samples` 默认 5、`face_cluster_distance_threshold` 默认 0.42
 - 人形算法: 基于 `detections.body_embedding` 的余弦相似度 + DBSCAN，Go 中实现；参数来自系统设置：`body_confidence` 默认 0.45、`body_min_cluster_samples` 默认 4、`body_cluster_distance_threshold` 默认 0.28
 - 人形与人脸一样，按视频完成后统一重聚类，不再只依赖逐帧在线匹配；设置调整后需要重新识别或对目标视频重新聚类
-- Analyzer 对每条 face detection 保存 `face_embedding`，不再逐帧立即创建 person；视频分析完成后按阈值聚类，满足最少样本数才生成或匹配 person，并回填 `detections.person_id`
+- Analyzer 对每条 face detection 保存 `face_embedding`，不再逐帧立即创建 person；视频分析完成后按阈值聚类，满足最少样本数的簇作为稳定身份生成或匹配 person，并回填 `detections.person_id`。未达到最少样本数但具有 embedding 的剩余检测按同一相似度阈值形成候选身份，确保真实人脸不会只出现在检索页而从人脸管理页消失。
+- 人形 ReID 聚类遵循同一策略：稳定簇优先，低样本真实检测生成可管理候选 `body_identity`，后续可人工合并、打标或绑定到人脸身份。
 - 修改人脸识别设置后，旧的无 `face_embedding` 数据需要重新识别；已有 embedding 的数据可重新聚合
 - 聚类后自动合并同簇人物
 - 用户可手动拆分/合并
@@ -955,7 +971,7 @@ aicam/
 │   │   └── lib/
 │   │       ├── api.ts             # API 客户端
 │   │       ├── types.ts           # TypeScript 类型
-│   │       └── mockData.ts        # 开发用 mock 数据
+│   │       └── fixtures/          # 测试专用 fixture，生产页面不得引用 mock 数据
 │   ├── e2e/                       # E2E 测试
 │   └── dist/                      # 构建产物（gitignored，go:embed 使用）
 ├── data/                          # 运行时数据
@@ -1096,7 +1112,7 @@ services:
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./data:/app/data
-      - /Users/ted/mnt/disk_for_cam/@TimeLapse:/surveillance:ro
+      - /volume1/disk_for_cam/@TimeLapse:/videos:ro
 ```
 
 ### 9.3 DSM 7.2.1 + NVIDIA CUDA Docker 部署
@@ -1130,7 +1146,7 @@ CUDA 镜像不内置个人数据、录像、数据库或 token。标准公开 ON
 ```text
 /volume1/docker/aicam/config      -> /app/config
 /volume1/docker/aicam/data        -> /app/data
-/volume1/disk_for_cam             -> /videos:ro
+/volume1/disk_for_cam/@TimeLapse  -> /videos:ro
 ```
 
 如果需要替换模型，可手工挂载 `/volume1/docker/aicam/models -> /app/models` 覆盖镜像内置模型；该模式会遮蔽镜像内模型，目录必须包含完整模型集合：`yolov8n.onnx`、`yolov8n-pose.onnx`、`det_500m.onnx`、`w600k_mbf.onnx`、`osnet_x0_25_msmt17.onnx`。
@@ -1138,6 +1154,7 @@ CUDA 镜像不内置个人数据、录像、数据库或 token。标准公开 ON
 容器入口脚本读取 `AICAM_CONFIG`，默认值为 `/app/config/config.yaml`。如果该文件不存在，入口脚本会从 `/app/config.defaults/nas-cuda.yaml` 初始化一份配置。默认配置必须满足：
 
 - `web.host=0.0.0.0`，确保 Docker 端口映射可访问。
+- 当前部署默认面向可信局域网，`web.password` 字段仅保留兼容旧配置，服务不再启用内置密码鉴权；公网暴露必须依赖外部网关或反向代理访问控制。
 - `surveillance.video_root=/videos`，对应只读录像挂载。
 - `sidecar.python_bin=python3`，使用镜像内已安装依赖的系统 Python。
 - `sidecar.backend_mode=cuda`、`sidecar.gpu_device_id=0`。
@@ -1184,6 +1201,7 @@ python3 scripts/check_cuda_runtime.py
 - `onnxruntime.get_available_providers()` 包含 `CUDAExecutionProvider`。
 - 创建最小 ONNX session 时 `session.get_providers()[0] == "CUDAExecutionProvider"`。
 - 失败时以非 0 exit code 退出，错误信息用于任务阻塞与部署排障。
+- CUDA 镜像 entrypoint 在 `AICAM_INFERENCE_BACKEND=cuda` 时默认执行该自检；除非显式设置 `AICAM_SKIP_CUDA_CHECK=1`，自检失败会阻止服务启动。
 
 #### 运行时状态
 

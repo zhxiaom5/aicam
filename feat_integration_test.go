@@ -200,9 +200,12 @@ func TestFEAT003_SearchEndpoints(t *testing.T) {
 	// SearchEvents
 	resp3, _ := http.Get(srv.URL + "/api/search/events")
 	defer resp3.Body.Close()
-	var eventsResp []db.EventResult
+	var eventsResp struct {
+		Total   int              `json:"total"`
+		Results []db.EventResult `json:"results"`
+	}
 	json.NewDecoder(resp3.Body).Decode(&eventsResp)
-	if len(eventsResp) != 2 {
-		t.Errorf("FEAT-008: expected 2 events, got %d", len(eventsResp))
+	if len(eventsResp.Results) != 2 || eventsResp.Total != 2 {
+		t.Errorf("FEAT-008: expected 2 events, got total=%d len=%d", eventsResp.Total, len(eventsResp.Results))
 	}
 }

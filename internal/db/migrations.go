@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS identity_appearances (
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_file_id INTEGER DEFAULT 0,
     camera_id INTEGER NOT NULL,
     event_type TEXT NOT NULL,
     severity TEXT DEFAULT 'low',
@@ -118,7 +119,10 @@ CREATE TABLE IF NOT EXISTS events (
     bbox TEXT DEFAULT '[]',
     confidence REAL DEFAULT 0,
     snapshot_path TEXT DEFAULT '',
-    reviewed INTEGER DEFAULT 0
+    reviewed INTEGER DEFAULT 0,
+    evidence_json TEXT DEFAULT '{}',
+    review_status TEXT DEFAULT 'unreviewed',
+    rule_version TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS summaries (
@@ -142,4 +146,5 @@ CREATE TABLE IF NOT EXISTS analysis_tasks (
     completed_at TEXT,
     performance_json TEXT DEFAULT ''
 );
+
 `

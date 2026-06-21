@@ -31,8 +31,8 @@ func setupTestDB(t *testing.T) *db.Database {
 	database.Conn().Exec("INSERT INTO video_files (id, root_id, camera_id, file_path, file_name, start_time, duration_sec, file_size, status) VALUES (1, 1, 1, '/videos/living-room.mp4', 'living-room.mp4', '2026-06-08T09:15:00', 60, 1024, 'done')")
 	database.Conn().Exec("INSERT INTO detections (id, video_file_id, camera_id, timestamp, frame_offset_sec, detection_type, bbox, confidence, person_id, pose_keypoints, thumbnail_path) VALUES (1, 1, 1, '2026-06-08T09:15:00', 12, 'face', '[1,2,3,4]', 0.87, 1, '', '')")
 	database.Conn().Exec("INSERT INTO analysis_tasks (id, video_file_id, task_type, status, priority, retry_count, error_message) VALUES (1, 1, 'analyze', 'processing', 0, 0, '')")
-	database.Conn().Exec("INSERT INTO events (id, camera_id, event_type, severity, start_time, confidence) VALUES (1, 1, 'climbing', 'high', '2026-06-08T09:15:00', 0.87)")
-	database.Conn().Exec("INSERT INTO events (id, camera_id, event_type, severity, start_time, confidence) VALUES (2, 1, 'danger_zone', 'high', '2026-06-08T10:30:00', 0.92)")
+	database.Conn().Exec("INSERT INTO events (id, video_file_id, camera_id, event_type, severity, start_time, confidence) VALUES (1, 1, 1, 'climbing', 'high', '2026-06-08T09:15:00', 0.87)")
+	database.Conn().Exec("INSERT INTO events (id, video_file_id, camera_id, event_type, severity, start_time, confidence) VALUES (2, 1, 1, 'danger_zone', 'high', '2026-06-08T10:30:00', 0.92)")
 	if err := database.RebuildIdentityAppearancesForVideo(1, 10); err != nil {
 		t.Fatalf("seed appearances: %v", err)
 	}
@@ -135,13 +135,16 @@ func TestGetEventsEndpoint(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	var events []db.EventResult
-	if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
+	var page struct {
+		Total   int              `json:"total"`
+		Results []db.EventResult `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 
-	if len(events) != 2 {
-		t.Errorf("expected 2 events, got %d", len(events))
+	if len(page.Results) != 2 || page.Total != 2 {
+		t.Errorf("expected 2 events, got total=%d len=%d", page.Total, len(page.Results))
 	}
 }
 

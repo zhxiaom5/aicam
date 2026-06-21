@@ -12,14 +12,21 @@ services:
       AICAM_INFERENCE_BACKEND: cuda
       AICAM_CUDA_DEVICE_ID: "0"
       AICAM_CONFIG: /app/config/config.yaml
+      AICAM_PASSWORD: ${AICAM_PASSWORD:?Set AICAM_PASSWORD before starting AiCam on NAS}
       AICAM_MODEL_DIR: /app/models
       AICAM_OFFLINE: "1"
       NVIDIA_VISIBLE_DEVICES: "0"
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     ports:
-      - "8080:8080"
+      - "9087:8080"
     volumes:
       - /volume1/docker/aicam/config:/app/config
       - /volume1/docker/aicam/data:/app/data
-      - /volume1/disk_for_cam:/videos:ro
+      - /volume1/disk_for_cam/@TimeLapse:/videos:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python3 /app/scripts/check_cuda_runtime.py >/tmp/aicam-cuda-health.log 2>&1"]
+      interval: 1m
+      timeout: 30s
+      retries: 3
+      start_period: 2m
     restart: unless-stopped

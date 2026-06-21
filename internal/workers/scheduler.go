@@ -69,33 +69,43 @@ func (s *Scheduler) loop() {
 }
 
 func (s *Scheduler) processPending() {
-	tasks, err := s.db.GetAnalysisTasksByStatus("pending")
-	if err != nil {
-		log.Printf("scheduler: get pending tasks: %v", err)
-		return
-	}
-
-	for _, task := range tasks {
+	for {
+		task, err := s.db.ClaimNextPendingTask()
+		if err != nil {
+			log.Printf("scheduler: claim pending task: %v", err)
+			return
+		}
+		if task == nil {
+			return
+		}
 		log.Printf("scheduler: processing task %d (video_file=%d, type=%s)",
 			task.ID, task.VideoFileID, task.TaskType)
 
 		vf, err := s.db.GetVideoFileByID(task.VideoFileID)
 		if err != nil {
 			log.Printf("scheduler: get video %d: %v", task.VideoFileID, err)
-			s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("get video: %v", err))
+			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("get video: %v", err)); updateErr != nil {
+				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+			}
 			continue
 		}
 
 		if err := ValidateGPUOnly(s.statusClient); err != nil {
 			log.Printf("scheduler: refusing task %d: %v", task.ID, err)
 			_ = s.db.UpdateVideoFileStatus(vf.ID, "error")
-			s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error())
+			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error()); updateErr != nil {
+				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+			}
 			continue
 		}
 
-		// Update status to processing
-		s.db.UpdateVideoFileStatus(vf.ID, "processing")
-		s.db.UpdateAnalysisTaskStatus(task.ID, "processing", "")
+		if err := s.db.UpdateVideoFileStatus(vf.ID, "processing"); err != nil {
+			log.Printf("scheduler: update video %d processing: %v", vf.ID, err)
+			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("update video processing: %v", err)); updateErr != nil {
+				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+			}
+			continue
+		}
 
 		// Analyze
 		start := time.Now()
@@ -111,12 +121,20 @@ func (s *Scheduler) processPending() {
 
 		if err != nil {
 			log.Printf("scheduler: analyze video %d failed after %v: %v", vf.ID, duration, err)
-			s.db.UpdateVideoFileStatus(vf.ID, "error")
-			s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error())
+			if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "error"); updateErr != nil {
+				log.Printf("scheduler: update video %d error: %v", vf.ID, updateErr)
+			}
+			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error()); updateErr != nil {
+				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+			}
 		} else {
 			log.Printf("scheduler: video %d done in %v", vf.ID, duration)
-			s.db.UpdateVideoFileStatus(vf.ID, "done")
-			s.db.UpdateAnalysisTaskStatus(task.ID, "done", "")
+			if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "done"); updateErr != nil {
+				log.Printf("scheduler: update video %d done: %v", vf.ID, updateErr)
+			}
+			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "done", ""); updateErr != nil {
+				log.Printf("scheduler: update task %d done status: %v", task.ID, updateErr)
+			}
 			if s.summaryWorker != nil && vf.StartTime != "" {
 				date := frameTimestamp(vf.StartTime, 0)[:10]
 				if _, err := s.summaryWorker.GenerateForDateRange(date, date, []int{vf.CameraID}); err != nil {

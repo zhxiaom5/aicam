@@ -8,4 +8,8 @@ if [ ! -f "$CONFIG_PATH" ]; then
   cp /app/config.defaults/nas-cuda.yaml "$CONFIG_PATH"
 fi
 
+if [ "${AICAM_INFERENCE_BACKEND:-}" = "cuda" ] && [ "${AICAM_SKIP_CUDA_CHECK:-0}" != "1" ]; then
+  python3 /app/scripts/check_cuda_runtime.py
+fi
+
 exec "$@"

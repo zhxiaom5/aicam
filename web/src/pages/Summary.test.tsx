@@ -194,6 +194,7 @@ describe("SummaryPage", () => {
   });
 
   it("navigates to search with summary filters when face/body stats are clicked", async () => {
+    const today = new Date().toISOString().slice(0, 10);
     mockSettings();
     apiMocks.getCameras.mockResolvedValue([
       { id: 33, name: "正常-客厅摄像头2", enabled: true },
@@ -244,13 +245,14 @@ describe("SummaryPage", () => {
     await waitFor(() => {
       expect(
         screen.getByText(
-          "/search?mode=face&camera_id=33&date_from=2026-06-17&date_to=2026-06-17&hour=19",
+          `/search?mode=face&camera_id=33&date_from=${today}&date_to=${today}&hour=19`,
         ),
       ).toBeTruthy();
     });
   });
 
   it("navigates to events with summary filters when event stat is clicked", async () => {
+    const today = new Date().toISOString().slice(0, 10);
     mockSettings();
     apiMocks.getCameras.mockResolvedValue([
       { id: 33, name: "正常-客厅摄像头2", enabled: true },
@@ -301,7 +303,7 @@ describe("SummaryPage", () => {
     await waitFor(() => {
       expect(
         screen.getByText(
-          "/events?camera_id=33&date_from=2026-06-17&date_to=2026-06-17&hour=19",
+          `/events?camera_id=33&date_from=${today}&date_to=${today}&hour=19`,
         ),
       ).toBeTruthy();
     });

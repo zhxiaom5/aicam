@@ -32,6 +32,22 @@ _gpu_mode = "unavailable"
 _pose_skip_when_no_person = os.environ.get("POSE_SKIP_WHEN_NO_PERSON", "true").lower() != "false"
 _detect_executor = ThreadPoolExecutor(max_workers=max(2, int(os.environ.get("SIDECAR_DETECT_WORKERS", "3"))))
 
+class ModelInferenceError(RuntimeError):
+    def __init__(self, stage, model, message):
+        super().__init__(message)
+        self.stage = stage
+        self.model = model
+        self.backend = _gpu_mode
+        self.message = str(message)
+
+    def to_response(self):
+        return {
+            "error": self.message,
+            "stage": self.stage,
+            "model": self.model,
+            "backend": self.backend,
+        }
+
 def _get_detector():
     global _detector
     if _detector is None: _detector = PersonDetector()
@@ -84,14 +100,12 @@ def _detect_frame(frame):
         face_detector = _get_face_detector()
         full_face_future = _detect_executor.submit(_timed_call, face_detector.detect, frame)
     except Exception as e:
-        log.warning(f"face detection scheduling failed: {e}")
+        raise ModelInferenceError("face_schedule", "face_detector", e)
     try:
         person_future = _detect_executor.submit(_timed_call, _get_detector().detect, frame)
         persons, person_ms = person_future.result()
     except Exception as e:
-        log.warning(f"person detection failed: {e}")
-        persons = []
-        person_ms = 0.0
+        raise ModelInferenceError("person", "person_detector", e)
 
     try:
         if full_face_future is None:
@@ -100,9 +114,7 @@ def _detect_frame(frame):
         else:
             full_frame_faces, face_full_ms = full_face_future.result()
     except Exception as e:
-        log.warning(f"full-frame face detection failed: {e}")
-        full_frame_faces = []
-        face_full_ms = 0.0
+        raise ModelInferenceError("face", "face_detector", e)
 
     if face_detector is None:
         roi_future = None
@@ -118,9 +130,7 @@ def _detect_frame(frame):
         else:
             pose_future = _detect_executor.submit(_timed_call, _get_pose_estimator().estimate, frame)
     except Exception as e:
-        log.warning(f"pose scheduling failed: {e}")
-        poses = []
-        pose_ms = 0.0
+        raise ModelInferenceError("pose_schedule", "pose_estimator", e)
 
     try:
         if roi_future is None:
@@ -138,9 +148,7 @@ def _detect_frame(frame):
         try:
             poses, pose_ms = pose_future.result()
         except Exception as e:
-            log.warning(f"pose estimation failed: {e}")
-            poses = []
-            pose_ms = 0.0
+            raise ModelInferenceError("pose", "pose_estimator", e)
 
     face_ms = round(face_full_ms + face_roi_ms, 3)
     timings = {
@@ -210,7 +218,11 @@ def detect():
         decode_ms = _ms(decode_start)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
-    persons, faces, poses, stage_timings, counts, pose_skipped = _detect_frame(frame)
+    try:
+        persons, faces, poses, stage_timings, counts, pose_skipped = _detect_frame(frame)
+    except ModelInferenceError as e:
+        log.exception("detect failed stage=%s model=%s", e.stage, e.model)
+        return jsonify(e.to_response()), 500
     timings = {
         "decode_ms": decode_ms,
         "person_ms": stage_timings["person_ms"],
@@ -307,7 +319,11 @@ def batch_detect():
         except ValueError as e:
             results.append({"frame_id": fid, "error": str(e)})
             continue
-        persons, faces, poses, timings, counts, pose_skipped = _detect_frame(frame)
+        try:
+            persons, faces, poses, timings, counts, pose_skipped = _detect_frame(frame)
+        except ModelInferenceError as e:
+            log.exception("batch-detect failed frame=%s stage=%s model=%s", fid, e.stage, e.model)
+            return jsonify(e.to_response()), 500
         timings["decode_ms"] = decode_ms
         timings["total_ms"] = round(decode_ms + timings["person_ms"] + timings["face_ms"] + timings["pose_ms"], 3)
         for key in totals:

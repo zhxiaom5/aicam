@@ -31,7 +31,8 @@ test.describe('AiCam Full-Stack E2E', () => {
     const resp = await request.get('/api/search/events')
     const data = await resp.json()
     expect(resp.ok()).toBeTruthy()
-    expect(Array.isArray(data)).toBeTruthy()
+    expect(Array.isArray(data.results)).toBeTruthy()
+    expect(data).toHaveProperty('total')
   })
 
   test('UI → API integration: frontend loads and proxies to backend', async ({ page }) => {
@@ -56,19 +57,25 @@ test.describe('AiCam Full-Stack E2E', () => {
     await page.goto('/')
     await expect(page.locator('h2')).toContainText('系统仪表盘')
 
-    await page.click('text=录像检索')
-    await expect(page.locator('h2')).toContainText('录像检索')
+    await page.getByRole('link', { name: '录像检索' }).click()
+    await expect(page.getByRole('heading', { name: '录像检索', level: 2 })).toBeVisible()
 
-    await page.click('text=每日摘要')
-    await expect(page.locator('h2')).toContainText('每日摘要')
+    await page.getByRole('link', { name: '每日摘要' }).click()
+    await expect(page.getByRole('heading', { name: '每日摘要', level: 2 })).toBeVisible()
 
-    await page.click('text=人脸管理')
-    await expect(page.locator('h2')).toContainText('人脸管理')
+    await page.getByRole('link', { name: '人脸管理' }).click()
+    await expect(page.getByRole('heading', { name: '人脸管理', level: 2 })).toBeVisible()
 
-    await page.click('text=任务管理')
-    await expect(page.locator('h2')).toContainText('任务管理')
+    await page.getByRole('link', { name: '人形管理' }).click()
+    await expect(page.getByRole('heading', { name: '人形管理', level: 2 })).toBeVisible()
 
-    await page.click('text=系统设置')
-    await expect(page.locator('h2')).toContainText('系统设置')
+    await page.getByRole('link', { name: '危险事件' }).click()
+    await expect(page.getByRole('heading', { name: '事件记录', level: 2 })).toBeVisible()
+
+    await page.getByRole('link', { name: '任务管理' }).click()
+    await expect(page.getByRole('heading', { name: '任务管理', level: 2 })).toBeVisible()
+
+    await page.getByRole('link', { name: '系统设置' }).click()
+    await expect(page.locator('h1', { hasText: '系统设置' })).toBeVisible()
   })
 })

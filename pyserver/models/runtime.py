@@ -46,7 +46,45 @@ def normalize_backend(mode: str | None = None) -> str:
 
 
 def selected_cuda_device_id() -> str:
-    return os.environ.get("AICAM_CUDA_DEVICE_ID", "").strip()
+    explicit = os.environ.get("AICAM_CUDA_DEVICE_ID", "").strip()
+    if explicit != "":
+        return explicit
+    return recommended_cuda_device_id()
+
+
+def recommended_cuda_device_id() -> str:
+    if not shutil.which("nvidia-smi"):
+        return ""
+    try:
+        output = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return ""
+    best_id = ""
+    best_free = -1
+    best_total = -1
+    for line in output.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 3:
+            continue
+        try:
+            idx = parts[0]
+            total = int(float(parts[1]))
+            free = int(float(parts[2]))
+        except ValueError:
+            continue
+        if free > best_free or (free == best_free and total > best_total):
+            best_id = idx
+            best_free = free
+            best_total = total
+    return best_id
 
 
 def selected_backend() -> str:

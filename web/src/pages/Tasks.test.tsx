@@ -16,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock("../lib/api", () => ({
   getCameras: vi.fn().mockResolvedValue([{ id: 1, name: "客厅摄像头" }, { id: 2, name: "山东老家天井2" }]),
   getTasks: apiMocks.getTasks,
+  getTaskSummaries: apiMocks.getTasks,
   rerunTask: apiMocks.rerunTask,
   reaggregateTask: apiMocks.reaggregateTask,
   batchRerunTasks: apiMocks.batchRerunTasks,
@@ -128,15 +129,15 @@ describe("TasksPage", () => {
     apiMocks.getTasks
       .mockResolvedValueOnce({
         items: [task({ id: 10, fileName: "page-1.mp4" })],
-        total: 12,
-        limit: 10,
+        total: 220,
+        limit: 200,
         offset: 0,
       })
       .mockResolvedValueOnce({
         items: [task({ id: 2, fileName: "page-2.mp4" })],
-        total: 12,
-        limit: 10,
-        offset: 10,
+        total: 220,
+        limit: 200,
+        offset: 200,
       });
 
     render(<TasksPage />);
@@ -144,14 +145,14 @@ describe("TasksPage", () => {
     await waitFor(() => {
       expect(screen.getByText("page-1.mp4")).toBeTruthy();
     });
-    expect(apiMocks.getTasks).toHaveBeenCalledWith({ limit: "10", offset: "0" });
+    expect(apiMocks.getTasks).toHaveBeenCalledWith({ limit: "200", offset: "0" });
 
     fireEvent.click(screen.getByText("下一页"));
 
     await waitFor(() => {
       expect(screen.getByText("page-2.mp4")).toBeTruthy();
     });
-    expect(apiMocks.getTasks).toHaveBeenLastCalledWith({ limit: "10", offset: "10" });
+    expect(apiMocks.getTasks).toHaveBeenLastCalledWith({ limit: "200", offset: "200" });
   });
 
   it("reruns a task from the row action and refreshes the page", async () => {
@@ -214,7 +215,7 @@ describe("TasksPage", () => {
     fireEvent.change(screen.getByDisplayValue(""), { target: { value: "2026-06-16" } });
 
     await waitFor(() => {
-      expect(apiMocks.getTasks).toHaveBeenLastCalledWith({ limit: "10", offset: "0", date: "2026-06-16" });
+      expect(apiMocks.getTasks).toHaveBeenLastCalledWith({ limit: "200", offset: "0", date: "2026-06-16" });
     });
   });
 
@@ -237,12 +238,12 @@ describe("TasksPage", () => {
 
     fireEvent.click(screen.getByText("全部勾选"));
     await waitFor(() => {
-      expect(screen.getByText("已勾选 2 条任务，归并为 1 个摄像头")).toBeTruthy();
+      expect(screen.getByText("已勾选 2 个摄像头，归并为 1 个摄像头")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByText("清空勾选"));
     await waitFor(() => {
-      expect(screen.getByText("已勾选 0 条任务，归并为 0 个摄像头")).toBeTruthy();
+      expect(screen.getByText("已勾选 0 个摄像头，归并为 0 个摄像头")).toBeTruthy();
     });
   });
 

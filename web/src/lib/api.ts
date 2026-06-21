@@ -158,18 +158,37 @@ export async function getPersons(category?: string) {
 
 export async function getEvents(params: Record<string, string> = {}) {
   const query = new URLSearchParams(params).toString();
-  const data = await request<any[]>(`/search/events${query ? `?${query}` : ""}`);
-  if (!Array.isArray(data)) return [];
-  return data.map((event) => ({
+  const data = await request<any>(`/search/events${query ? `?${query}` : ""}`);
+  const events = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+  return events.map((event: any) => ({
     ...event,
     personLabels: Array.isArray(event.personLabels) ? event.personLabels : [],
     snapshotUrl: event.snapshotUrl ? toThumbnailUrl(event.snapshotUrl) : "",
     reviewed: Boolean(event.reviewed),
+    evidenceJson: String(event.evidenceJson || event.evidence_json || ""),
+    reviewStatus: String(event.reviewStatus || event.review_status || ""),
+    ruleVersion: String(event.ruleVersion || event.rule_version || ""),
   }));
 }
 
 export async function getSearchEvents(params: Record<string, string> = {}) {
-  return getEvents(params);
+  const query = new URLSearchParams(params).toString();
+  const data = await request<any>(`/search/events${query ? `?${query}` : ""}`);
+  const events = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+  return {
+    total: Array.isArray(data) ? data.length : Number(data?.total || 0),
+    page: Array.isArray(data) ? Number(params.page || 1) : Number(data?.page || params.page || 1),
+    page_size: Array.isArray(data) ? Number(params.page_size || events.length || 50) : Number(data?.pageSize || data?.page_size || params.page_size || 50),
+    results: events.map((event: any) => ({
+      ...event,
+      personLabels: Array.isArray(event.personLabels) ? event.personLabels : [],
+      snapshotUrl: event.snapshotUrl ? toThumbnailUrl(event.snapshotUrl) : "",
+      reviewed: Boolean(event.reviewed),
+      evidenceJson: String(event.evidenceJson || event.evidence_json || ""),
+      reviewStatus: String(event.reviewStatus || event.review_status || ""),
+      ruleVersion: String(event.ruleVersion || event.rule_version || ""),
+    })),
+  };
 }
 
 export async function reviewEvent(eventId: number, reviewed = true) {
@@ -317,6 +336,12 @@ export async function getGPUDevices() {
   return request<any>("/system/gpu-devices");
 }
 
+export async function deleteCamera(cameraId: number) {
+  return request<any>(`/system/cameras/${cameraId}`, {
+    method: "DELETE",
+  });
+}
+
 export async function getTasks(params: Record<string, string> = {}) {
   const query = new URLSearchParams(params).toString();
   const data = await request<any>(`/tasks${query ? `?${query}` : ""}`);
@@ -328,6 +353,17 @@ export async function getTasks(params: Record<string, string> = {}) {
       offset: Number(params.offset || 0),
     };
   }
+  return {
+    items: Array.isArray(data.items) ? data.items : [],
+    total: Number(data.total || 0),
+    limit: Number(data.limit || params.limit || 50),
+    offset: Number(data.offset || params.offset || 0),
+  };
+}
+
+export async function getTaskSummaries(params: Record<string, string> = {}) {
+  const query = new URLSearchParams(params).toString();
+  const data = await request<any>(`/tasks/summary${query ? `?${query}` : ""}`);
   return {
     items: Array.isArray(data.items) ? data.items : [],
     total: Number(data.total || 0),
