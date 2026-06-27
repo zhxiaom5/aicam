@@ -385,10 +385,14 @@ func (a *Analyzer) AnalyzeVideo(vf *db.VideoFile) (*AnalysisPerformance, error) 
 	if cmd != nil {
 		if err := cmd.Wait(); err != nil {
 			message := strings.TrimSpace(stderr.String())
-			if message != "" {
-				return perf.finish(processedOffset - vf.LastAnalyzedOffset), fmt.Errorf("ffmpeg failed: %w: %s", err, message)
+			if frameCount > 0 && isTolerableFFmpegTerminalError(message) {
+				log.Printf("  ffmpeg finished with tolerable tail error after %d frames: %s", frameCount, message)
+			} else {
+				if message != "" {
+					return perf.finish(processedOffset - vf.LastAnalyzedOffset), fmt.Errorf("ffmpeg failed: %w: %s", err, message)
+				}
+				return perf.finish(processedOffset - vf.LastAnalyzedOffset), fmt.Errorf("ffmpeg failed: %w", err)
 			}
-			return perf.finish(processedOffset - vf.LastAnalyzedOffset), fmt.Errorf("ffmpeg failed: %w", err)
 		}
 	}
 	if readErr != nil {
@@ -1174,11 +1178,7 @@ func extractSeekJPEGFrames(filePath string, offsets []float64) ([][]byte, error)
 		outputPaths = append(outputPaths, filepath.Join(tmpDir, fmt.Sprintf("%03d.jpg", idx)))
 	}
 	args := buildSeekBatchArgs(filePath, offsets, outputPaths)
-	out, err := exec.Command("ffmpeg", args...).Output()
-	if err != nil {
-		return nil, fmt.Errorf("ffmpeg seek frames %s: %w", formatOffsets(offsets), err)
-	}
-	_ = out
+	out, err := exec.Command("ffmpeg", args...).CombinedOutput()
 
 	frames := make([][]byte, 0, len(outputPaths))
 	for _, outputPath := range outputPaths {
@@ -1194,7 +1194,28 @@ func extractSeekJPEGFrames(filePath string, offsets []float64) ([][]byte, error)
 		}
 		frames = append(frames, jpegData)
 	}
+	if err != nil {
+		message := strings.TrimSpace(string(out))
+		if len(frames) > 0 && isTolerableFFmpegTerminalError(message) {
+			log.Printf("  ffmpeg seek batch finished with tolerable tail error after %d/%d frames: %s", len(frames), len(offsets), message)
+			return frames, nil
+		}
+		if message != "" {
+			return frames, fmt.Errorf("ffmpeg seek frames %s: %w: %s", formatOffsets(offsets), err, message)
+		}
+		return frames, fmt.Errorf("ffmpeg seek frames %s: %w", formatOffsets(offsets), err)
+	}
 	return frames, nil
+}
+
+func isTolerableFFmpegTerminalError(message string) bool {
+	message = strings.ToLower(message)
+	if message == "" {
+		return false
+	}
+	return strings.Contains(message, "after eof") ||
+		strings.Contains(message, "error marking filters as finished") ||
+		strings.Contains(message, "cannot determine format of input stream")
 }
 
 func buildSeekBatchArgs(filePath string, offsets []float64, outputPaths []string) []string {

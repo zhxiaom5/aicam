@@ -392,6 +392,7 @@ SurveillanceStation @TimeLapse 目录布局：
 
 - 服务启动时，若发现遗留 `processing` 任务，应重置为 `pending` 并重新进入调度。
 - 对应 `video_files.status` 与分析进度需要一并回滚到可重跑状态，避免 UI 长期显示假性运行中。
+- Scheduler 在处理单条任务时必须做 panic recover；若某条坏视频或分析逻辑触发 panic，只将该任务和对应录像标记为 `error`，并记录 panic 摘要与堆栈日志，不得导致整个 Go 进程退出。
 
 ### 2.2 人脸特征向量存储
 

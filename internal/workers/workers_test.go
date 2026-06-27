@@ -108,9 +108,57 @@ func TestScanDiscoversCameras(t *testing.T) {
 	}
 }
 
+func TestWatcherOnlyRegistersRootAndCameraDirs(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{
+		filepath.Join(root, "正常-客厅摄像头2", "20260623PM"),
+		filepath.Join(root, "正常-山东老家天井2", "20260623AM"),
+		filepath.Join(root, "正常-客厅摄像头2.bak", "20260623PM"),
+		filepath.Join(root, ".snapshot", "20260623AM"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	scanner := NewScanner(database, root, []string{".mp4"})
+	watcher, err := NewRootWatcher(database, scanner, []string{".mp4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watcher.Stop()
+
+	if err := watcher.addRootAndCameraDirs(root); err != nil {
+		t.Fatal(err)
+	}
+
+	status := watcher.Status()
+	if status.WatchedRoots != 3 {
+		t.Fatalf("expected root plus 2 camera dirs to be watched, got %d paths=%v", status.WatchedRoots, status.WatchedPaths)
+	}
+	for _, path := range status.WatchedPaths {
+		base := filepath.Base(path)
+		if shouldSkipSystemDir(base) {
+			t.Fatalf("system or backup dir should not be watched: %s", path)
+		}
+		if base == "20260623PM" || base == "20260623AM" {
+			t.Fatalf("date dir should not be watched: %s", path)
+		}
+	}
+}
+
 func TestScanCandidatesSkipSystemDirs(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "@eaDir", "20260618AM"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "正常-客厅摄像头2.bak", "20260618AM"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(root, "正常-客厅摄像头2", "20260618AM"), 0o755); err != nil {
@@ -243,6 +291,50 @@ func TestScanRequeuesExistingPendingVideoWithoutTask(t *testing.T) {
 	}
 	if found.CameraID != cam.ID || found.RootID != rootID {
 		t.Fatalf("expected existing video to be remapped to camera=%d root=%d, got camera=%d root=%d", cam.ID, rootID, found.CameraID, found.RootID)
+	}
+}
+
+func TestIndexFileDoesNotDuplicateExistingAnalysisTask(t *testing.T) {
+	root := t.TempDir()
+	camDir := filepath.Join(root, "正常-客厅摄像头2", "20260623PM")
+	if err := os.MkdirAll(camDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	videoPath := filepath.Join(camDir, "正常-客厅摄像头2-20260623-200922-1782270562073.mp4")
+	if err := os.WriteFile(videoPath, []byte("dummy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	database, _ := db.Open(":memory:")
+	defer database.Close()
+	rootRows, err := database.UpsertVideoRoots([]db.VideoRoot{{
+		Name:         "Root A",
+		Path:         root,
+		Enabled:      true,
+		WatchEnabled: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewScanner(database, root, []string{".mp4"})
+	if err := s.IndexFile(rootRows[0], videoPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IndexFile(rootRows[0], videoPath); err != nil {
+		t.Fatalf("second index should be idempotent, got %v", err)
+	}
+
+	cam, err := database.FindOrCreateCamera(rootRows[0].ID, "正常-客厅摄像头2", filepath.Join(root, "正常-客厅摄像头2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := database.GetAnalysisTasks(cam.ID, "pending", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected exactly one pending task, got %d", len(tasks))
 	}
 }
 
@@ -465,6 +557,24 @@ func TestSeekBatchSizeSettingClampsRange(t *testing.T) {
 	}
 	if got := seekBatchSizeSetting(map[string]interface{}{"seek_batch_size": 99}); got != 16 {
 		t.Fatalf("expected seek batch size to clamp to 16, got %d", got)
+	}
+}
+
+func TestIsTolerableFFmpegTerminalError(t *testing.T) {
+	for _, message := range []string{
+		"Cannot determine format of input stream 0:0 after EOF",
+		"Error marking filters as finished",
+		"cannot determine format of input stream 0:0 after eof error marking filters as finished",
+	} {
+		if !isTolerableFFmpegTerminalError(message) {
+			t.Fatalf("expected tolerable ffmpeg terminal error for %q", message)
+		}
+	}
+	if isTolerableFFmpegTerminalError("Invalid data found when processing input") {
+		t.Fatalf("expected unrelated ffmpeg error to remain fatal")
+	}
+	if isTolerableFFmpegTerminalError("") {
+		t.Fatalf("expected empty ffmpeg stderr to remain fatal")
 	}
 }
 

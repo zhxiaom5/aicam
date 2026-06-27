@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import VideoPlayer from './VideoPlayer'
@@ -97,6 +97,49 @@ describe('VideoPlayer', () => {
     const highlight = screen.getByTestId('appearance-highlight')
     expect(highlight.getAttribute('style')).toContain('left: 30%')
     expect(highlight.getAttribute('style')).toContain('width: 4.166666666666666%')
+  })
+
+  it('falls back to no initial seek when the browser demuxer rejects seeking', async () => {
+    render(
+      <VideoPlayer
+        videoFileId={29}
+        videoFile="broken-seek.mp4"
+        cameraName="正常-客厅双目摄像头"
+        timestamp="2026-06-23T19:03:59Z"
+        frameOffsetSec={48}
+        startOffsetSec={48}
+        endOffsetSec={55}
+        overlayMode="face"
+        overlaySourceId={527}
+      />,
+    )
+
+    const video = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(video, 'duration', { configurable: true, value: 58 })
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+    Object.defineProperty(video, 'error', {
+      configurable: true,
+      value: { message: 'PipelineStatus::PIPELINE_ERROR_READ: FFmpegDemuxer: demuxer seek failed' },
+    })
+
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(48)
+
+    fireEvent.error(video)
+
+    expect(await screen.findByText(/已切换为从头播放兼容模式/)).toBeTruthy()
+    await waitFor(() => {
+      expect((screen.getByTestId('video-player') as HTMLVideoElement).getAttribute('src')).toBe('/api/videos/29/stream')
+    })
+
+    const fallbackVideo = screen.getByTestId('video-player') as HTMLVideoElement
+    Object.defineProperty(fallbackVideo, 'duration', { configurable: true, value: 58 })
+    Object.defineProperty(fallbackVideo, 'currentTime', { configurable: true, writable: true, value: 0 })
+    fireEvent.loadedMetadata(fallbackVideo)
+
+    expect(fallbackVideo.currentTime).toBe(0)
+    expect(screen.getByText('00:00:00 / 00:00:58')).toBeTruthy()
+    expect(screen.getByText('命中区间 00:00:48 - 00:00:55')).toBeTruthy()
   })
 
   it('adjusts playback speed with slow and fast controls', () => {

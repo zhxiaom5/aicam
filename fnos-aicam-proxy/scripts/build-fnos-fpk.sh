@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$ROOT_DIR/.." && pwd)"
 PKG_DIR="$ROOT_DIR/packaging/fnos/fnos-aicam-proxy"
-APP_BIN="$PKG_DIR/app/fnos-aicam-proxy"
+APP_BIN="$PKG_DIR/app/aicamproxy"
 DIST_DIR="$ROOT_DIR/dist"
 TOOLS_DIR="$ROOT_DIR/.tools/fnpack"
 OUT_FPK="$DIST_DIR/fnos-aicam-proxy-x86_64.fpk"
@@ -146,7 +146,6 @@ require_file "$PKG_DIR/config/resource"
 require_file "$PKG_DIR/cmd/main"
 require_file "$PKG_DIR/cmd/config_init"
 require_file "$PKG_DIR/cmd/config_callback"
-require_file "$PKG_DIR/wizard/install"
 require_file "$PKG_DIR/app/ui/config"
 chmod +x "$PKG_DIR"/cmd/*
 
@@ -163,8 +162,12 @@ log "packing fpk with $FNPACK"
 GENERATED=""
 if [ -f "$ROOT_DIR/fnos-aicam-proxy.fpk" ]; then
   GENERATED="$ROOT_DIR/fnos-aicam-proxy.fpk"
+elif [ -f "$ROOT_DIR/aicamproxy.fpk" ]; then
+  GENERATED="$ROOT_DIR/aicamproxy.fpk"
 elif [ -f "$PKG_DIR/fnos-aicam-proxy.fpk" ]; then
   GENERATED="$PKG_DIR/fnos-aicam-proxy.fpk"
+elif [ -f "$PKG_DIR/aicamproxy.fpk" ]; then
+  GENERATED="$PKG_DIR/aicamproxy.fpk"
 fi
 if [ -z "$GENERATED" ]; then
   echo "fnpack completed but no .fpk file was found" >&2

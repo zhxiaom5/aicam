@@ -17,3 +17,4 @@ dist/*.tar.gz
 fnos-aicam-proxy/.tools/
 fnos-aicam-proxy/dist/
 fnos-aicam-proxy/packaging/fnos/fnos-aicam-proxy/app/fnos-aicam-proxy
+fnos-aicam-proxy/packaging/fnos/fnos-aicam-proxy/app/aicamproxy

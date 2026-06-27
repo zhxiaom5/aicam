@@ -28,6 +28,7 @@ type RootWatcher struct {
 
 	mu           sync.Mutex
 	running      bool
+	rootPaths    map[string]bool
 	watchedPaths map[string]bool
 	recentEvents []string
 	lastError    string
@@ -48,6 +49,7 @@ func NewRootWatcher(database *db.Database, scanner *Scanner, exts []string) (*Ro
 		extensions:   extMap,
 		watcher:      w,
 		stopCh:       make(chan struct{}),
+		rootPaths:    map[string]bool{},
 		watchedPaths: map[string]bool{},
 		recentEvents: []string{},
 	}, nil
@@ -70,7 +72,7 @@ func (rw *RootWatcher) Start() error {
 		if !root.Enabled || !root.WatchEnabled {
 			continue
 		}
-		if err := rw.addRecursive(root.Path); err != nil {
+		if err := rw.addRootAndCameraDirs(root.Path); err != nil {
 			rw.setError(err.Error())
 		}
 	}
@@ -109,7 +111,7 @@ func (rw *RootWatcher) Status() WatchStatus {
 }
 
 func (rw *RootWatcher) loop() {
-	ticker := time.NewTicker(1 * time.Second)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -121,7 +123,7 @@ func (rw *RootWatcher) loop() {
 			if event.Op&fsnotify.Create == fsnotify.Create {
 				info, err := os.Stat(event.Name)
 				if err == nil && info.IsDir() {
-					_ = rw.addRecursive(event.Name)
+					rw.addCreatedDir(event.Name)
 					go func(dir string) {
 						time.Sleep(300 * time.Millisecond)
 						_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
@@ -151,31 +153,51 @@ func (rw *RootWatcher) loop() {
 	}
 }
 
-func (rw *RootWatcher) addRecursive(root string) error {
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
+func (rw *RootWatcher) addRootAndCameraDirs(root string) error {
+	if err := rw.addWatchPath(root); err != nil {
+		return err
+	}
+	rw.mu.Lock()
+	rw.rootPaths[root] = true
+	rw.mu.Unlock()
+
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || shouldSkipSystemDir(entry.Name()) {
+			continue
 		}
-		if !d.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".") {
-			return nil
-		}
-		rw.mu.Lock()
-		already := rw.watchedPaths[path]
-		rw.mu.Unlock()
-		if already {
-			return nil
-		}
-		if err := rw.watcher.Add(path); err != nil {
-			return nil
-		}
-		rw.mu.Lock()
-		rw.watchedPaths[path] = true
-		rw.mu.Unlock()
+		_ = rw.addWatchPath(filepath.Join(root, entry.Name()))
+	}
+	return nil
+}
+
+func (rw *RootWatcher) addCreatedDir(path string) {
+	parent := filepath.Dir(path)
+	rw.mu.Lock()
+	isRootDir := rw.rootPaths[parent]
+	rw.mu.Unlock()
+	if isRootDir && !shouldSkipSystemDir(filepath.Base(path)) {
+		_ = rw.addWatchPath(path)
+	}
+}
+
+func (rw *RootWatcher) addWatchPath(path string) error {
+	rw.mu.Lock()
+	already := rw.watchedPaths[path]
+	rw.mu.Unlock()
+	if already {
 		return nil
-	})
+	}
+	if err := rw.watcher.Add(path); err != nil {
+		return err
+	}
+	rw.mu.Lock()
+	rw.watchedPaths[path] = true
+	rw.mu.Unlock()
+	return nil
 }
 
 func (rw *RootWatcher) tryIndexWhenStable(path string) {

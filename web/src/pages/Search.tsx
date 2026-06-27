@@ -200,8 +200,10 @@ export default function SearchPage() {
       if (selectedReviewed) params.reviewed = selectedReviewed;
     }
     if (selectedCamera) params.camera_id = String(selectedCamera);
-    const hour = Number(hourFilter);
-    const hasHourFilter = Number.isInteger(hour) && hour >= 0 && hour <= 23 && dateFrom;
+    const trimmedHour = hourFilter.trim();
+    const hour = Number(trimmedHour);
+    const hasHourFilter =
+      trimmedHour !== "" && Number.isInteger(hour) && hour >= 0 && hour <= 23 && dateFrom;
     if (hasHourFilter) {
       const hh = String(hour).padStart(2, "0");
       params.date_from = `${dateFrom.slice(0, 10)}T${hh}:00:00`;

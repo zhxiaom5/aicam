@@ -4,15 +4,15 @@ set -euo pipefail
 APP_ROOT="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
 VAR_DIR="${TRIM_PKGVAR:-$APP_ROOT/var}"
 TMP_DIR="${TRIM_PKGTMP:-$APP_ROOT/tmp}"
-LISTEN_PORT="${wizard_listen_port:-${TRIM_SERVICE_PORT:-9087}}"
+LISTEN_PORT="${wizard_app_port:-${TRIM_SERVICE_PORT:-9087}}"
 UPSTREAM_HOST="${wizard_upstream_host:-192.168.50.157}"
 UPSTREAM_PORT="${wizard_upstream_port:-9087}"
-PID_FILE="$TMP_DIR/fnos-aicam-proxy.pid"
-LOG_FILE="$TMP_DIR/fnos-aicam-proxy.log"
+PID_FILE="$TMP_DIR/aicamproxy.pid"
+LOG_FILE="$TMP_DIR/aicamproxy.log"
 CONFIG_FILE="$VAR_DIR/config.yaml"
-BIN="$APP_ROOT/fnos-aicam-proxy"
-if [ ! -x "$BIN" ] && [ -x "$APP_ROOT/app/fnos-aicam-proxy" ]; then
-  BIN="$APP_ROOT/app/fnos-aicam-proxy"
+BIN="$APP_ROOT/aicamproxy"
+if [ ! -x "$BIN" ] && [ -x "$APP_ROOT/app/aicamproxy" ]; then
+  BIN="$APP_ROOT/app/aicamproxy"
 fi
 
 write_error() {
@@ -51,7 +51,7 @@ case "${1:-}" in
       exit 0
     fi
     if [ ! -x "$BIN" ]; then
-      write_error "fnos-aicam-proxy binary not found or not executable: $BIN"
+      write_error "aicamproxy binary not found or not executable: $BIN"
       exit 1
     fi
     write_config

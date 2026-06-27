@@ -290,6 +290,36 @@ describe("SearchPage", () => {
     });
   });
 
+  it("does not apply an implicit midnight hour filter when hour is absent", async () => {
+    render(
+      <MemoryRouter
+        initialEntries={[
+          "/search?mode=face&camera_id=5&date_from=2026-06-23&date_to=2026-06-23",
+        ]}
+      >
+        <Routes>
+          <Route path="/search" element={<SearchPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.getSearchFaces).toHaveBeenCalledWith(
+        expect.objectContaining({
+          camera_id: "5",
+          date_from: "2026-06-23",
+          date_to: "2026-06-23",
+        }),
+      );
+    });
+    expect(apiMocks.getSearchFaces).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        date_from: "2026-06-23T00:00:00",
+        date_to: "2026-06-23T00:59:59",
+      }),
+    );
+  });
+
   it("renders person category labels from settings", async () => {
     render(
       <MemoryRouter>

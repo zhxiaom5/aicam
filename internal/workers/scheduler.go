@@ -8,6 +8,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/aicam/internal/db"
@@ -55,17 +56,26 @@ func (s *Scheduler) loop() {
 	defer ticker.Stop()
 
 	// Run immediately on start
-	s.processPending()
+	s.safeProcessPending()
 
 	for {
 		select {
 		case <-ticker.C:
-			s.processPending()
+			s.safeProcessPending()
 		case <-s.stopCh:
 			log.Println("scheduler stopped")
 			return
 		}
 	}
+}
+
+func (s *Scheduler) safeProcessPending() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("scheduler: recovered panic in processPending: %v\n%s", r, debug.Stack())
+		}
+	}()
+	s.processPending()
 }
 
 func (s *Scheduler) processPending() {
@@ -80,67 +90,106 @@ func (s *Scheduler) processPending() {
 		}
 		log.Printf("scheduler: processing task %d (video_file=%d, type=%s)",
 			task.ID, task.VideoFileID, task.TaskType)
+		s.processTask(task)
+	}
+}
 
-		vf, err := s.db.GetVideoFileByID(task.VideoFileID)
-		if err != nil {
-			log.Printf("scheduler: get video %d: %v", task.VideoFileID, err)
-			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("get video: %v", err)); updateErr != nil {
-				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+func (s *Scheduler) processTask(task *db.AnalysisTaskClaim) {
+	var (
+		vf            *db.VideoFile
+		taskFinalized bool
+		stage         = "prepare"
+	)
+	defer func() {
+		if r := recover(); r != nil {
+			msg := fmt.Sprintf("scheduler recovered panic during %s for task %d: %v", stage, task.ID, r)
+			log.Printf("%s\n%s", msg, debug.Stack())
+			if taskFinalized {
+				return
 			}
-			continue
-		}
-
-		if err := ValidateGPUOnly(s.statusClient); err != nil {
-			log.Printf("scheduler: refusing task %d: %v", task.ID, err)
-			_ = s.db.UpdateVideoFileStatus(vf.ID, "error")
-			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error()); updateErr != nil {
-				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
-			}
-			continue
-		}
-
-		if err := s.db.UpdateVideoFileStatus(vf.ID, "processing"); err != nil {
-			log.Printf("scheduler: update video %d processing: %v", vf.ID, err)
-			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("update video processing: %v", err)); updateErr != nil {
-				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
-			}
-			continue
-		}
-
-		// Analyze
-		start := time.Now()
-		performance, err := s.analyzer.AnalyzeVideo(vf)
-		duration := time.Since(start)
-		if performance != nil {
-			if payload, marshalErr := json.Marshal(performance); marshalErr == nil {
-				if updateErr := s.db.UpdateAnalysisTaskPerformance(task.ID, string(payload)); updateErr != nil {
-					log.Printf("scheduler: update task %d performance: %v", task.ID, updateErr)
+			if vf != nil {
+				if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "error"); updateErr != nil {
+					log.Printf("scheduler: update video %d error after panic: %v", vf.ID, updateErr)
 				}
 			}
+			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", msg); updateErr != nil {
+				log.Printf("scheduler: update task %d panic status: %v", task.ID, updateErr)
+			}
 		}
+	}()
 
-		if err != nil {
-			log.Printf("scheduler: analyze video %d failed after %v: %v", vf.ID, duration, err)
-			if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "error"); updateErr != nil {
-				log.Printf("scheduler: update video %d error: %v", vf.ID, updateErr)
+	stage = "load video"
+	var err error
+	vf, err = s.db.GetVideoFileByID(task.VideoFileID)
+	if err != nil {
+		log.Printf("scheduler: get video %d: %v", task.VideoFileID, err)
+		if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("get video: %v", err)); updateErr != nil {
+			log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+		}
+		taskFinalized = true
+		return
+	}
+
+	stage = "validate gpu"
+	if err := ValidateGPUOnly(s.statusClient); err != nil {
+		log.Printf("scheduler: refusing task %d: %v", task.ID, err)
+		_ = s.db.UpdateVideoFileStatus(vf.ID, "error")
+		if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error()); updateErr != nil {
+			log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+		}
+		taskFinalized = true
+		return
+	}
+
+	stage = "mark processing"
+	if err := s.db.UpdateVideoFileStatus(vf.ID, "processing"); err != nil {
+		log.Printf("scheduler: update video %d processing: %v", vf.ID, err)
+		if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", fmt.Sprintf("update video processing: %v", err)); updateErr != nil {
+			log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+		}
+		taskFinalized = true
+		return
+	}
+
+	stage = "analyze"
+	start := time.Now()
+	performance, err := s.analyzer.AnalyzeVideo(vf)
+	duration := time.Since(start)
+	if performance != nil {
+		if payload, marshalErr := json.Marshal(performance); marshalErr == nil {
+			if updateErr := s.db.UpdateAnalysisTaskPerformance(task.ID, string(payload)); updateErr != nil {
+				log.Printf("scheduler: update task %d performance: %v", task.ID, updateErr)
 			}
-			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error()); updateErr != nil {
-				log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
-			}
-		} else {
-			log.Printf("scheduler: video %d done in %v", vf.ID, duration)
-			if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "done"); updateErr != nil {
-				log.Printf("scheduler: update video %d done: %v", vf.ID, updateErr)
-			}
-			if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "done", ""); updateErr != nil {
-				log.Printf("scheduler: update task %d done status: %v", task.ID, updateErr)
-			}
-			if s.summaryWorker != nil && vf.StartTime != "" {
-				date := frameTimestamp(vf.StartTime, 0)[:10]
-				if _, err := s.summaryWorker.GenerateForDateRange(date, date, []int{vf.CameraID}); err != nil {
-					log.Printf("scheduler: generate summary for camera %d on %s: %v", vf.CameraID, date, err)
-				}
-			}
+		}
+	}
+
+	if err != nil {
+		log.Printf("scheduler: analyze video %d failed after %v: %v", vf.ID, duration, err)
+		if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "error"); updateErr != nil {
+			log.Printf("scheduler: update video %d error: %v", vf.ID, updateErr)
+		}
+		if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "error", err.Error()); updateErr != nil {
+			log.Printf("scheduler: update task %d error status: %v", task.ID, updateErr)
+		}
+		taskFinalized = true
+		return
+	}
+
+	stage = "mark done"
+	log.Printf("scheduler: video %d done in %v", vf.ID, duration)
+	if updateErr := s.db.UpdateVideoFileStatus(vf.ID, "done"); updateErr != nil {
+		log.Printf("scheduler: update video %d done: %v", vf.ID, updateErr)
+	}
+	if updateErr := s.db.UpdateAnalysisTaskStatus(task.ID, "done", ""); updateErr != nil {
+		log.Printf("scheduler: update task %d done status: %v", task.ID, updateErr)
+	}
+	taskFinalized = true
+
+	stage = "generate summary"
+	if s.summaryWorker != nil && vf.StartTime != "" {
+		date := frameTimestamp(vf.StartTime, 0)[:10]
+		if _, err := s.summaryWorker.GenerateForDateRange(date, date, []int{vf.CameraID}); err != nil {
+			log.Printf("scheduler: generate summary for camera %d on %s: %v", vf.CameraID, date, err)
 		}
 	}
 }

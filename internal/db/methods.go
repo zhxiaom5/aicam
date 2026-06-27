@@ -2456,15 +2456,16 @@ func (d *Database) InsertAnalysisTask(videoFileID int, taskType string) error {
 }
 
 // EnsureAnalysisTask creates a pending analysis task only when the video file
-// does not already have a pending or processing task.
+// does not already have a task of the same type. Explicit reruns use the
+// rerun path, so scanner/watch indexing stays idempotent for existing videos.
 func (d *Database) EnsureAnalysisTask(videoFileID int, taskType string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	var count int
 	if err := d.conn.QueryRow(
-		"SELECT COUNT(*) FROM analysis_tasks WHERE video_file_id = ? AND status IN ('pending', 'processing')",
-		videoFileID,
+		"SELECT COUNT(*) FROM analysis_tasks WHERE video_file_id = ? AND task_type = ?",
+		videoFileID, taskType,
 	).Scan(&count); err != nil {
 		return false, err
 	}

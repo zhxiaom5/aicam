@@ -127,3 +127,80 @@ func TestValidateGPUOnlyAcceptsCUDA(t *testing.T) {
 		t.Fatalf("expected CUDA status to pass GPU-only gate, got %v", err)
 	}
 }
+
+func TestSchedulerRecoversSingleTaskPanicAndContinues(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	cam, err := database.FindOrCreateCamera(1, "test-cam", "/tmp/root/test-cam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bad.mp4", "next.mp4"} {
+		vf := &db.VideoFile{
+			RootID:    1,
+			CameraID:  cam.ID,
+			FilePath:  "/tmp/" + name,
+			FileName:  name,
+			StartTime: "2026-04-01T19:36:44Z",
+			Status:    "pending",
+		}
+		if err := database.InsertVideoFile(vf); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scheduler := NewScheduler(
+		database,
+		nil,
+		nil,
+		fakeStatusClient{status: &sidecar.StatusResult{
+			Ready: true,
+			GPU:   true,
+			Mode:  "cuda",
+		}},
+		30*time.Second,
+	)
+
+	scheduler.processPending()
+
+	var errorTasks, doneTasks int
+	if err := database.Conn().QueryRow("SELECT COUNT(*) FROM analysis_tasks WHERE status = 'error'").Scan(&errorTasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Conn().QueryRow("SELECT COUNT(*) FROM analysis_tasks WHERE status = 'done'").Scan(&doneTasks); err != nil {
+		t.Fatal(err)
+	}
+	if errorTasks != 2 {
+		t.Fatalf("expected both panicing tasks to be marked error, got %d", errorTasks)
+	}
+	if doneTasks != 0 {
+		t.Fatalf("expected no done tasks when analyzer is nil, got %d", doneTasks)
+	}
+
+	rows, err := database.Conn().Query("SELECT error_message FROM analysis_tasks WHERE status = 'error' ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var count int
+	for rows.Next() {
+		var message string
+		if err := rows.Scan(&message); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(message, "scheduler recovered panic during analyze") {
+			t.Fatalf("expected panic recovery message, got %q", message)
+		}
+		count++
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 recovered error rows, got %d", count)
+	}
+}

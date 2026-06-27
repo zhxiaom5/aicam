@@ -24,6 +24,9 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
   const [duration, setDuration] = useState(0)
   const [playbackRate, setPlaybackRate] = useState(1)
   const [error, setError] = useState(() => videoFileId ? '' : '当前检索结果没有关联可播放录像')
+  const [playbackWarning, setPlaybackWarning] = useState('')
+  const [initialSeekDisabled, setInitialSeekDisabled] = useState(false)
+  const initialSeekDoneRef = useRef(false)
   const [overlayState, setOverlayState] = useState<{ key: string; frames: VideoOverlayFrame[]; coordinateWidth: number; coordinateHeight: number }>({
     key: '',
     frames: [],
@@ -45,6 +48,16 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
     return `/api/videos/${videoFileId}/stream`
   }, [videoFileId])
   const overlayKey = `${videoFileId || 0}:${overlayMode || ''}:${overlaySourceId || 0}:${startOffsetSec ?? ''}:${endOffsetSec ?? ''}`
+
+  useEffect(() => {
+    setError(videoFileId ? '' : '当前检索结果没有关联可播放录像')
+    setPlaybackWarning('')
+    setInitialSeekDisabled(false)
+    initialSeekDoneRef.current = false
+    setCurrentTime(0)
+    setDuration(0)
+    setPlaying(false)
+  }, [videoFileId, frameOffsetSec, startOffsetSec, endOffsetSec])
 
   useEffect(() => {
     if (!videoRef.current) return
@@ -234,7 +247,7 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
       }} ref={surfaceRef}>
         {streamURL ? (
           <video
-            key={streamURL}
+            key={`${streamURL}:${initialSeekDisabled ? 'no-initial-seek' : 'initial-seek'}`}
             ref={videoRef}
             data-testid="video-player"
             src={streamURL}
@@ -249,9 +262,12 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
               setDuration(loadedDuration)
               const initialSeek = startOffsetSec ?? frameOffsetSec
               const targetTime = Math.min(Math.max(initialSeek, 0), loadedDuration || initialSeek)
-              if (targetTime > 0) {
+              if (!initialSeekDisabled && !initialSeekDoneRef.current && targetTime > 0) {
+                initialSeekDoneRef.current = true
                 video.currentTime = targetTime
                 setCurrentTime(targetTime)
+              } else if (initialSeekDisabled) {
+                setCurrentTime(video.currentTime || 0)
               }
               const naturalWidth = Number(video.videoWidth || 0)
               const naturalHeight = Number(video.videoHeight || 0)
@@ -283,7 +299,18 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             onEnded={() => setPlaying(false)}
             onError={() => {
               const mediaError = videoRef.current?.error
-              setError(mediaError?.message || '视频加载失败，可能是文件缺失或编码暂不支持')
+              const message = mediaError?.message || '视频加载失败，可能是文件缺失或编码暂不支持'
+              const initialSeek = Math.max(0, startOffsetSec ?? frameOffsetSec)
+              if (!initialSeekDisabled && initialSeek > 0 && isInitialSeekFailure(message)) {
+                initialSeekDoneRef.current = false
+                setInitialSeekDisabled(true)
+                setPlaybackWarning('该录像的浏览器索引不支持直接跳转，已切换为从头播放兼容模式。命中区间仍保留，可手动拖动查看。')
+                setError('')
+                setCurrentTime(0)
+                setPlaying(false)
+                return
+              }
+              setError(message)
               setPlaying(false)
             }}
           />
@@ -403,6 +430,23 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
       </div>
 
       <div style={{ padding: '10px 16px', background: '#111' }}>
+        {playbackWarning && (
+          <div
+            role="status"
+            style={{
+              marginBottom: 8,
+              padding: '7px 10px',
+              borderRadius: 8,
+              border: '1px solid rgba(245,158,11,0.35)',
+              background: 'rgba(245,158,11,0.12)',
+              color: '#fbbf24',
+              fontSize: 12,
+              lineHeight: 1.5,
+            }}
+          >
+            {playbackWarning}
+          </div>
+        )}
         <div style={{ position: 'relative', marginBottom: 10 }}>
           <div
             data-testid="appearance-highlight"
@@ -554,6 +598,10 @@ function overlayAccentColor(mode?: 'face' | 'body' | 'event') {
     default:
       return '#4b83ff'
   }
+}
+
+function isInitialSeekFailure(message: string) {
+  return /seek|demuxer|PIPELINE_ERROR_READ|pipeline_error_read/i.test(message)
 }
 
 function interpolateOverlayFrame(current: VideoOverlayFrame, next: VideoOverlayFrame, ratio: number): VideoOverlayFrame {

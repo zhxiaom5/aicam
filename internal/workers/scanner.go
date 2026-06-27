@@ -2,7 +2,6 @@ package workers
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -278,9 +277,9 @@ func (s *Scanner) scanRoot(root db.VideoRoot, cameraSet map[int]bool, dateSet ma
 					rootRes.Errors = append(rootRes.Errors, fmt.Sprintf("insert video %s: %v", f.Name(), err))
 					continue
 				}
-				if err := s.db.InsertAnalysisTask(vf.ID, "analyze"); err != nil {
-					log.Printf("create task for video %d: %v", vf.ID, err)
-				} else {
+				if created, err := s.db.EnsureAnalysisTask(vf.ID, "analyze"); err != nil {
+					rootRes.Errors = append(rootRes.Errors, fmt.Sprintf("ensure task %s: %v", f.Name(), err))
+				} else if created {
 					rootRes.QueuedTasks++
 				}
 				rootRes.NewVideos++
@@ -334,7 +333,8 @@ func (s *Scanner) IndexFile(root db.VideoRoot, filePath string) error {
 	if err := s.db.InsertVideoFile(vf); err != nil {
 		return err
 	}
-	return s.db.InsertAnalysisTask(vf.ID, "analyze")
+	_, err = s.db.EnsureAnalysisTask(vf.ID, "analyze")
+	return err
 }
 
 func (s *Scanner) ParseFileTime(filename string) string {
@@ -396,5 +396,6 @@ func stringSet(items []string) map[string]bool {
 }
 
 func shouldSkipSystemDir(name string) bool {
-	return name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@")
+	lower := strings.ToLower(name)
+	return name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") || strings.HasSuffix(lower, ".bak")
 }
