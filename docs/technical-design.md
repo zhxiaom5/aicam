@@ -11,7 +11,7 @@
 默认链路：
 
 ```text
-客户端 -> fnOS:9087 -> fnos-aicam-proxy -> 192.168.50.157:9087
+客户端 -> fnOS:9087 -> fnos-aicam-proxy -> 192.0.2.10:9087
 ```
 
 代理读取 YAML 配置：
@@ -19,7 +19,7 @@
 ```yaml
 listen_host: 0.0.0.0
 listen_port: 9087
-upstream_host: 192.168.50.157
+upstream_host: 192.0.2.10
 upstream_port: 9087
 ```
 
@@ -75,7 +75,7 @@ fnOS 打包：
    v         v         v         |      JSON / HTTP / stdio
 +--------------------------------v-----------------------+
 |               Local Video Storage                       |
-|  /Users/ted/mnt/disk_for_cam/@TimeLapse/                |
+|  <AICAM_E2E_VIDEO_ROOT>/                |
 |    camera_name/ → YYYYMMDDAM/YYYYMMDDPP/ → .mp4        |
 +--------------------------------------------------------+
    |
@@ -140,7 +140,7 @@ SurveillanceStation @TimeLapse 目录布局：
 
 ### 1.3.1 真实 E2E 基线
 
-- 真实端到端验证以 `/Users/ted/mnt/disk_for_cam/@TimeLapse/山东老家天井2` 为基线目录
+- 真实端到端验证以 `<AICAM_E2E_VIDEO_ROOT>/山东老家天井2` 为基线目录
 - 首轮补扫描只选择单个日期目录（优先 `20260321AM`），避免 2GB 级录像导致首轮 E2E 超时
 - 若该摄像头真实视频未产出人脸、事件或摘要，前端应展示真实空状态，不能以 mock 数据补齐
 
@@ -148,7 +148,7 @@ SurveillanceStation @TimeLapse 目录布局：
 
 ### 1.4.1 本地端口分配策略
 
-- 主仓库运行目录 `/Users/ted/Documents/AiCam` 继续优先使用：
+- 主仓库运行目录继续优先使用：
   - Web: `127.0.0.1:8080`
   - Sidecar: `127.0.0.1:9090`
 - 当运行目录位于 `~/.codex/worktrees/...` 等 worktree 路径时，启动阶段根据 `cwd` 计算稳定端口偏移量，优先使用：
@@ -1085,7 +1085,7 @@ Python sidecar 监听 `127.0.0.1:9090`，提供以下端点：
 
 ```yaml
 surveillance:
-  video_root: /Users/ted/mnt/disk_for_cam/@TimeLapse
+  video_root: <AICAM_E2E_VIDEO_ROOT>
   file_extensions: [.mp4]
 
 analysis:
@@ -1151,7 +1151,7 @@ services:
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./data:/app/data
-      - /volume1/disk_for_cam/@TimeLapse:/videos:ro
+      - <AICAM_VIDEO_ROOT>:/videos:ro
 ```
 
 ### 9.3 DSM 7.2.1 + NVIDIA CUDA Docker 部署
@@ -1180,15 +1180,15 @@ runtime stage: nvidia/cuda:12.4.x-cudnn-runtime-ubuntu22.04
   - deploy/nas-cuda/config.yaml 作为首次启动默认配置
 ```
 
-CUDA 镜像不内置个人数据、录像、数据库或 token。标准公开 ONNX 模型在构建时复制到 `/app/models`，Python wheel、ffmpeg、CUDA/cuDNN runtime、Go 后端和前端构建产物均在镜像构建阶段固化，运行时不需要公网、pip、apt 或模型下载。数据库、缩略图和录像目录仍通过 volume 挂载：
+CUDA 镜像不内置个人数据、录像、数据库或 credential。标准公开 ONNX 模型在构建时复制到 `/app/models`，Python wheel、ffmpeg、CUDA/cuDNN runtime、Go 后端和前端构建产物均在镜像构建阶段固化，运行时不需要公网、pip、apt 或模型下载。数据库、缩略图和录像目录仍通过 volume 挂载：
 
 ```text
-/volume1/docker/aicam/config      -> /app/config
-/volume1/docker/aicam/data        -> /app/data
-/volume1/disk_for_cam/@TimeLapse  -> /videos:ro
+<AICAM_CONFIG_DIR>      -> /app/config
+<AICAM_DATA_DIR>        -> /app/data
+<AICAM_VIDEO_ROOT>  -> /videos:ro
 ```
 
-如果需要替换模型，可手工挂载 `/volume1/docker/aicam/models -> /app/models` 覆盖镜像内置模型；该模式会遮蔽镜像内模型，目录必须包含完整模型集合：`yolov8n.onnx`、`yolov8n-pose.onnx`、`det_500m.onnx`、`w600k_mbf.onnx`、`osnet_x0_25_msmt17.onnx`。
+如果需要替换模型，可手工挂载 `<AICAM_MODEL_DIR> -> /app/models` 覆盖镜像内置模型；该模式会遮蔽镜像内模型，目录必须包含完整模型集合：`yolov8n.onnx`、`yolov8n-pose.onnx`、`det_500m.onnx`、`w600k_mbf.onnx`、`osnet_x0_25_msmt17.onnx`。
 
 容器入口脚本读取 `AICAM_CONFIG`，默认值为 `/app/config/config.yaml`。如果该文件不存在，入口脚本会从 `/app/config.defaults/nas-cuda.yaml` 初始化一份配置。默认配置必须满足：
 
@@ -1224,7 +1224,7 @@ docker run ... aicam:cuda
 
 该离线包必须包含 `/app/aicam`、`/app/pyserver`、Python site-packages、`ffmpeg`、CUDA/cuDNN runtime 和 `/app/models`。宿主机仍必须提供 NVIDIA 驱动与 Docker NVIDIA runtime，这是 GPU 容器访问显卡的唯一外部前置条件。
 
-如果某台 NAS 的 Compose UI 不支持 `runtime: nvidia`，才退回显式透传 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`。当前 `192.168.50.157` 已检测到 `nvidia-container-runtime` 和 `nvidia-container-cli`，因此首选 runtime 方案。
+如果某台 NAS 的 Compose UI 不支持 `runtime: nvidia`，才退回显式透传 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`。当前 `192.0.2.10` 已检测到 `nvidia-container-runtime` 和 `nvidia-container-cli`，因此首选 runtime 方案。
 
 #### CUDA 自检
 

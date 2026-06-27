@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aicam/internal/api"
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/workers"
+	"github.com/zhxiaom5/aicam/internal/api"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/workers"
 )
 
 // ---- FEAT-001: 人脸检测与特征提取 ----

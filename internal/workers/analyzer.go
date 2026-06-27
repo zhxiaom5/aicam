@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/engine"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/engine"
 )
 
 const ffmpegPipeBufferSize = 4 * 1024 * 1024

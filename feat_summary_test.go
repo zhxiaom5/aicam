@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/aicam/internal/api"
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/workers"
+	"github.com/zhxiaom5/aicam/internal/api"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/workers"
 )
 
 func TestFEAT005_SummaryGenerateAndRetrieve(t *testing.T) {

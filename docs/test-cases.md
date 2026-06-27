@@ -20,7 +20,7 @@
 - **步骤**:
   1. 加载 `fnos-aicam-proxy` 配置
   2. 读取监听地址和上游地址
-- **期望结果**: 监听为 `0.0.0.0:9087`，上游为 `192.168.50.157:9087`
+- **期望结果**: 监听为 `0.0.0.0:9087`，上游为 `192.0.2.10:9087`
 - **覆盖风险**: 默认端口或默认 NAS 地址错误导致 fnOS 安装后不可访问
 
 ## TC-FNOS-PROXY-002: 无效配置失败可见 [ ]
@@ -176,7 +176,7 @@
 - **层级**: 部署 smoke test
 - **前置条件**: DSM 7.2.1 + GTX1660，容器不可联网
 - **步骤**:
-  1. 用 `/volume1/disk_for_cam/@TimeLapse:/videos:ro` 启动镜像
+  1. 用 `<AICAM_VIDEO_ROOT>:/videos:ro` 启动镜像
   2. 执行 CUDA self-check 和扫描候选
   3. 尝试 `0.0.0.0` 空密码启动
 - **期望结果**: CUDA provider 可用，scan candidates 返回真实摄像头；空密码公网绑定 fail-fast
@@ -298,7 +298,7 @@
 - **层级**: 集成测试
 - **前置条件**: `@TimeLapse/` 目录存在且有摄像头子目录
 - **步骤**:
-  1. 调用 ScannerWorker.Scan("/Users/ted/mnt/disk_for_cam/@TimeLapse")
+  1. 调用 ScannerWorker.Scan("<AICAM_E2E_VIDEO_ROOT>")
   2. 检查返回的摄像头列表和录像文件列表
 - **期望结果**: 发现 8 个摄像头子目录，忽略 @SSRECMETA，正确解析录像文件名
 - **覆盖风险**: 目录发现、目录排除、文件过滤
@@ -566,7 +566,7 @@
 
 - **关联**: FEAT-001, FEAT-012
 - **层级**: 部署 / 集成测试
-- **前置条件**: `/volume1/docker/aicam/config/config.yaml` 不存在，容器挂载 `/volume1/docker/aicam/config:/app/config`
+- **前置条件**: `<AICAM_CONFIG_DIR>/config.yaml` 不存在，容器挂载 `<AICAM_CONFIG_DIR>:/app/config`
 - **步骤**:
   1. 使用 `docker-compose.nas-cuda.yml` 或等价 `docker run` 启动容器
   2. 检查 `/app/config/config.yaml`
@@ -605,7 +605,7 @@
 
 - **关联**: FEAT-009, FEAT-012
 - **层级**: 部署 / E2E 测试
-- **前置条件**: 宿主机存在 `/volume1/disk_for_cam/@TimeLapse`，容器挂载为 `/videos:ro`
+- **前置条件**: 宿主机存在 `<AICAM_VIDEO_ROOT>`，容器挂载为 `/videos:ro`
 - **步骤**:
   1. 在设置页添加 `/videos`
   2. 执行路径校验
@@ -865,7 +865,7 @@
 
 - **关联**: FEAT-001, FEAT-012
 - **层级**: 端到端测试
-- **前置条件**: 真实目录 `/Users/ted/mnt/disk_for_cam/@TimeLapse/山东老家天井2` 可读，GPU-only sidecar 已就绪
+- **前置条件**: 真实目录 `<AICAM_E2E_VIDEO_ROOT>/山东老家天井2` 可读，GPU-only sidecar 已就绪
 - **步骤**:
   1. 在系统设置中保存真实录像目录并扫描摄像头
   2. 仅选择 `山东老家天井2` 的单个真实日期目录执行历史补扫
@@ -1325,9 +1325,9 @@
 
 - **关联**: FEAT-012
 - **层级**: 集成测试
-- **前置条件**: `/Users/ted/mnt/disk_for_cam/@TimeLapse/山东老家天井2` 真实目录存在
+- **前置条件**: `<AICAM_E2E_VIDEO_ROOT>/山东老家天井2` 真实目录存在
 - **步骤**:
-  1. PUT /api/settings 保存根目录 `/Users/ted/mnt/disk_for_cam/@TimeLapse`
+  1. PUT /api/settings 保存根目录 `<AICAM_E2E_VIDEO_ROOT>`
   2. GET /api/system/scan-candidates
 - **期望结果**: 返回 `山东老家天井2` 摄像头及其真实日期目录，且不与 `正常-山东老家天井2` 混淆
 - **覆盖风险**: 真实目录识别、同源命名摄像头误合并
@@ -1361,7 +1361,7 @@
 - **前置条件**: Go Server 运行中，真实目录可访问
 - **步骤**:
   1. 打开 `/settings`
-  2. 保存根目录 `/Users/ted/mnt/disk_for_cam/@TimeLapse`
+  2. 保存根目录 `<AICAM_E2E_VIDEO_ROOT>`
   3. 校验路径
   4. 扫描识别摄像头
   5. 只选择 `山东老家天井2` 和 `20260321AM`

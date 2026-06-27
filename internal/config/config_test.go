@@ -16,7 +16,7 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Web.Host != "127.0.0.1" {
 		t.Errorf("expected host 127.0.0.1, got %s", cfg.Web.Host)
 	}
-	if cfg.Surveillance.VideoRoot != "/Users/ted/mnt/disk_for_cam/@TimeLapse" {
+	if cfg.Surveillance.VideoRoot != "/videos" {
 		t.Errorf("unexpected video_root: %s", cfg.Surveillance.VideoRoot)
 	}
 	if cfg.Storage.DBPath != "data/db/index.db" {
@@ -141,7 +141,7 @@ func TestValidateSafeWebExposure(t *testing.T) {
 		t.Fatalf("non-loopback without password should be allowed because auth is disabled: %v", err)
 	}
 
-	cfg.Web.Password = "secret"
+	cfg.Web.Password = "credential"
 	if err := ValidateSafeWebExposure(cfg); err != nil {
 		t.Fatalf("non-loopback with password should be allowed: %v", err)
 	}

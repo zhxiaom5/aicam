@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 // TestParseFileTimeRegex verifies the filename time extraction regex.

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/sidecar"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/sidecar"
 )
 
 type fakeStatusClient struct {

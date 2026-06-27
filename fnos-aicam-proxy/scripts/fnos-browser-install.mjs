@@ -18,7 +18,7 @@ function parseArgs(argv) {
     dryRun: false,
     headed: false,
     fpk: '',
-    fnosUrl: process.env.FNOS_WEB_URL || 'http://192.168.50.247:5666',
+    fnosUrl: process.env.FNOS_WEB_URL || 'http://192.0.2.20:5666',
     state: process.env.FNOS_STORAGE_STATE || path.join(rootDir, '.local', 'fnos', 'storage-state.json'),
     timeoutMs: Number(process.env.FNOS_DEPLOY_TIMEOUT_MS || 120000),
   };
@@ -63,7 +63,6 @@ function loadPlaywright() {
     rootDir,
     repoRoot,
     path.join(repoRoot, 'web'),
-    '/Users/ted/Documents/LocalTwitter/web',
   ];
   for (const searchRoot of searchRoots) {
     try {

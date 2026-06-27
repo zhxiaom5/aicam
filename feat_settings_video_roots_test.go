@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aicam/internal/api"
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/sidecar"
-	"github.com/aicam/internal/workers"
+	"github.com/zhxiaom5/aicam/internal/api"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/sidecar"
+	"github.com/zhxiaom5/aicam/internal/workers"
 )
 
-const realShandongRoot = "/Users/ted/mnt/disk_for_cam/@TimeLapse"
+const realShandongRootEnv = "AICAM_E2E_VIDEO_ROOT"
 const realShandongCamera = "山东老家天井2"
 const realShandongDate = "20260321AM"
 
@@ -263,6 +263,10 @@ func TestFEAT012_WatcherIndexesStableFile(t *testing.T) {
 }
 
 func TestFEAT012_RealScanCandidatesForShandongCamera(t *testing.T) {
+	realShandongRoot := os.Getenv(realShandongRootEnv)
+	if realShandongRoot == "" {
+		t.Skipf("%s not set", realShandongRootEnv)
+	}
 	if _, err := os.Stat(filepath.Join(realShandongRoot, realShandongCamera)); err != nil {
 		t.Skipf("real camera directory not available: %v", err)
 	}
@@ -329,6 +333,10 @@ func TestFEAT012_RealScanCandidatesForShandongCamera(t *testing.T) {
 }
 
 func TestFEAT012_RealRescanForShandongCameraCreatesTask(t *testing.T) {
+	realShandongRoot := os.Getenv(realShandongRootEnv)
+	if realShandongRoot == "" {
+		t.Skipf("%s not set", realShandongRootEnv)
+	}
 	if _, err := os.Stat(filepath.Join(realShandongRoot, realShandongCamera)); err != nil {
 		t.Skipf("real camera directory not available: %v", err)
 	}

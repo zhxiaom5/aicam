@@ -12,7 +12,7 @@ import (
 const (
 	defaultListenHost   = "0.0.0.0"
 	defaultListenPort   = 9087
-	defaultUpstreamHost = "192.168.50.157"
+	defaultUpstreamHost = "127.0.0.1"
 	defaultUpstreamPort = 9087
 )
 

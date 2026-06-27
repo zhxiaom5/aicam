@@ -18,10 +18,10 @@ import (
 
 	"encoding/json"
 
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/gpu"
-	"github.com/aicam/internal/sidecar"
-	"github.com/aicam/internal/workers"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/gpu"
+	"github.com/zhxiaom5/aicam/internal/sidecar"
+	"github.com/zhxiaom5/aicam/internal/workers"
 )
 
 type Handler struct {

@@ -1,112 +1,138 @@
 # AiCam
 
-群晖 SurveillanceStation GPU 智能分析插件。独立 AI 服务，对监控录像进行离线分析：人脸/人形识别与检索、每日视频摘要、儿童危险动作识别。
+AiCam is a self-hosted video analytics service for surveillance recordings. It
+scans recorded video directories, runs offline AI analysis, and provides a web UI
+for face search, body search, danger-event review, daily summaries, and task
+management.
 
-## 当前状态
+AiCam is designed for trusted LAN deployments such as a NAS or a local
+workstation. It does not require integration with a camera vendor UI and does not
+upload videos to cloud services.
 
-**v0.1 本机真实链路验证阶段** — Go 单体服务已嵌入 React 前端，页面使用真实后端 API；Mac Apple Silicon + Python sidecar + CoreML 推理链路已跑通单录像真实识别。
+## Features
 
-当前重点能力：
+- Multi-root recording directory management.
+- Camera discovery from directory structure.
+- Historical backfill and directory watcher based incremental scans.
+- Face detection, face identity clustering, labeling, merging, and search.
+- Body detection, body identity candidates, labeling, merging, and search.
+- Danger-event detection and review.
+- Daily summaries by date and camera.
+- Search playback with hit ranges and object overlays.
+- GPU inference through Apple CoreML or NVIDIA CUDA, depending on deployment.
+- SQLite storage with local thumbnails and snapshots.
 
-- 多录像目录配置、扫描识别摄像头、历史补扫和目录监听入口
-- 人脸/人形检测、身份候选管理、录像检索双模式
-- 人脸识别高级设置：检测置信度、生成身份最少样本数、聚类相似度差异阈值
-- appearance 聚合：连续出现默认按一次出现统计，保留开始/结束/持续时间
-- 仪表盘 CPU 实时采样、GPU 指标真实探测或明确不可用提示、真实事件页与已查看状态持久化
+## Documentation
 
-详见 [TODO.md](TODO.md) 完整进度清单。
+| Document | Purpose |
+| --- | --- |
+| [docs/user-guide.md](docs/user-guide.md) | Web UI usage guide |
+| [docs/deployment.md](docs/deployment.md) | Local, Docker, NAS CUDA, and offline deployment |
+| [docs/prd.md](docs/prd.md) | Product requirements and feature tracking |
+| [docs/technical-design.md](docs/technical-design.md) | Architecture, data model, APIs, and pipeline design |
+| [docs/test-cases.md](docs/test-cases.md) | Test cases and traceability |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution rules |
+| [SECURITY.md](SECURITY.md) | Security guidance |
 
-## 文档导航
+## Quick Start
 
-| 文档 | 用途 |
-|------|------|
-| [AGENTS.md](AGENTS.md) | 项目协作宪法，定义规则、边界、流程和质量标准 |
-| [docs/prd.md](docs/prd.md) | 产品需求文档，`FEAT-*` 编号 |
-| [docs/technical-design.md](docs/technical-design.md) | 技术方案文档，架构、数据模型、API、流水线、部署 |
-| [docs/test-cases.md](docs/test-cases.md) | 测试用例文档，`TC-*` 编号，与 `FEAT-*` 双向追踪 |
-| [TODO.md](TODO.md) | 实现进度清单 |
-
-## 快速开始
+Build and run the all-in-one Go service:
 
 ```bash
-# 构建并启动单体服务
 go build -o aicam .
 ./aicam
 ```
 
-服务默认监听 `127.0.0.1:8080`，React 构建产物通过 Go `embed` 嵌入二进制。前端开发模式仍可使用 `cd web && npm run dev`。
+By default the service listens on `127.0.0.1:8080`. Open the web UI and configure
+one or more recording roots in **System Settings**.
 
-## DSM 7.2.1 + NVIDIA Docker
-
-目标 NAS 环境：DSM 7.2.1、Docker/Container Manager、`nvidia-container-runtime`、GTX 1660 SUPER。CUDA 版本使用专用文件：
-
-```bash
-# 构建 CUDA 镜像
-./scripts/prepare_docker_models.sh
-docker compose -f docker-compose.nas-cuda.yml build
-
-# 验证容器内 CUDA / ONNX Runtime
-docker compose -f docker-compose.nas-cuda.yml run --rm aicam python3 scripts/check_cuda_runtime.py
-
-# 启动服务（可信局域网内默认无内置密码鉴权）
-docker compose -f docker-compose.nas-cuda.yml up -d
-
-# 导出离线部署包
-./scripts/export_cuda_image.sh
-```
-
-CUDA 镜像默认把标准 ONNX 模型、Python 依赖、ffmpeg、CUDA/cuDNN runtime、前端和 Go 服务打包进镜像，运行时设置 `AICAM_OFFLINE=1`，不需要容器访问公网，也不需要宿主机安装 Python、ffmpeg 或模型文件。`scripts/prepare_docker_models.sh` 会从本机模型缓存准备 Docker build context；模型文件不提交到 Git。离线 NAS 上只需要先 `docker load -i aicam-cuda.tar.gz`，再执行下面的启动命令。
-
-如果不用 compose，也可以一行启动已经构建好的镜像：
+For Docker:
 
 ```bash
-docker run -d --name aicam --restart unless-stopped --runtime nvidia -p 9087:8080 -e AICAM_INFERENCE_BACKEND=cuda -e AICAM_CUDA_DEVICE_ID=0 -e AICAM_CONFIG=/app/config/config.yaml -e AICAM_MODEL_DIR=/app/models -e AICAM_OFFLINE=1 -e NVIDIA_VISIBLE_DEVICES=0 -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,video -v /volume1/docker/aicam/config:/app/config -v /volume1/docker/aicam/data:/app/data -v /volume1/disk_for_cam/@TimeLapse:/videos:ro aicam:cuda
+AICAM_VIDEO_ROOT=/path/to/recordings docker compose up -d
 ```
 
-默认挂载：
+For NAS CUDA deployment, see [docs/deployment.md](docs/deployment.md).
+
+## Recording Directory Layout
+
+AiCam expects a recording root with camera folders and date folders:
 
 ```text
-/volume1/docker/aicam/config -> /app/config
-/volume1/docker/aicam/data   -> /app/data
-/volume1/disk_for_cam/@TimeLapse -> /videos:ro
+recording-root/
+  Camera-A/
+    20260623AM/
+      Camera-A-20260623-090000-000001.mp4
+    20260623PM/
+      Camera-A-20260623-180000-000002.mp4
+  Camera-B/
+    20260623AM/
+      Camera-B-20260623-091000-000003.mp4
 ```
 
-首次启动时如果 `/volume1/docker/aicam/config/config.yaml` 不存在，容器会自动生成 NAS CUDA 默认配置：Web 监听 `0.0.0.0:8080`，录像目录为 `/videos`，推理后端为 CUDA。当前部署默认面向可信局域网，Web/API 不启用密码鉴权。
+The root path is deployment-specific and should be provided through the web UI,
+`config.yaml`, Docker volumes, or environment variables. Do not hard-code private
+paths in source code.
 
-CUDA 镜像入口会在启动前运行 `scripts/check_cuda_runtime.py`。如果 ONNX Runtime CUDA provider 不可用，容器会 fail-fast，避免 Web 页面显示“已启动”但实际只能产出空检测。
+## Configuration
 
-CUDA 部署成功后，`/api/system/inference-status` 应显示 `mode=cuda`、`gpu=true`，模型 provider 首项为 `CUDAExecutionProvider`。
-
-## fnOS TCP 转发代理
-
-`fnos-aicam-proxy/` 是一个独立的 fnOS 原生 TCP 转发小包，用于把 fnOS 插件入口转发到局域网内 AiCam 服务。默认监听 `0.0.0.0:9087`，转发到 `192.168.50.157:9087`。
+AiCam reads `config.yaml` by default. Override it with:
 
 ```bash
-cd fnos-aicam-proxy
+AICAM_CONFIG=/path/to/config.yaml ./aicam
+```
+
+Common environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `AICAM_CONFIG` | Path to the runtime config file |
+| `AICAM_PASSWORD` | Optional web password |
+| `AICAM_MODEL_DIR` | Directory containing ONNX models |
+| `AICAM_INFERENCE_BACKEND` | `auto`, `coreml`, or `cuda` |
+| `AICAM_CUDA_DEVICE_ID` | CUDA device id for NVIDIA deployments |
+| `AICAM_VIDEO_ROOT` | Docker host recording root for examples |
+
+Model files are not committed to Git. Use the scripts in `scripts/` to prepare or
+download model files before Docker builds.
+
+## Development
+
+Useful checks:
+
+```bash
 go test ./...
-scripts/build-fnos-fpk.sh
+npm --prefix web run lint
+npm --prefix web run test
+npm --prefix web run build
 ```
 
-产物位于 `fnos-aicam-proxy/dist/`：
+Python sidecar tests, when the local virtual environment exists:
 
-```text
-fnos-aicam-proxy-v<version>-x86_64.fpk
-fnos-aicam-proxy-x86_64.fpk
+```bash
+pyserver/venv/bin/python -m pytest pyserver/tests
 ```
 
-该代理只做原始 TCP 字节转发，不做 HTTP 反向代理、TLS、鉴权或协议解析；仅面向可信局域网使用。
+## FAQ
 
-## 技术栈
+**Why does the management page show fewer faces/bodies than search?**
+Search can show raw detections or clustered appearances. Management pages default
+to clustered identities. Switch between **clustered** and **raw** views to debug
+unclustered samples.
 
-- 后端：Go（`net/http` + chi router）
-- 前端：React + Vite，构建产物嵌入 Go binary
-- 推理：Python sidecar + onnxruntime-silicon/CoreML 或 onnxruntime-gpu/CUDA + ONNX 模型
-- 数据库：SQLite（WAL 模式，`modernc.org/sqlite`）
-- 视频解码：ffmpeg + VideoToolbox
+**Why are scan results empty?**
+Check that the configured root exists inside the container, camera folders match
+the expected layout, and file extensions are included in the config.
 
-## 协作规则
+**Why is CUDA unavailable?**
+Check NVIDIA driver/runtime availability, container GPU access, and
+`/api/system/inference-status`. The CUDA image runs a startup self-check so
+provider errors fail fast.
 
-- 功能开发前必须先确认 `FEAT-*` → `TC-*` 追踪关系
-- 禁止在测试 case 设计完成前进入实现
-- 所有 shell 命令默认使用 `rtk` 前缀（参见 `/Users/ted/.codex/RTK.md`）
-- 完整规则见 [AGENTS.md](AGENTS.md)
+**Why can thumbnails exist but video playback fail?**
+The browser needs a playable container/codec and a readable video stream. Some
+camera files may need remuxing or transcoding before browser playback.
+
+## License
+
+MIT

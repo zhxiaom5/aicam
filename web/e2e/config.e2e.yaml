@@ -1,5 +1,5 @@
 surveillance:
-  video_root: /Users/ted/mnt/disk_for_cam/@TimeLapse
+  video_root: /videos
   file_extensions:
     - .mp4
     - .avi

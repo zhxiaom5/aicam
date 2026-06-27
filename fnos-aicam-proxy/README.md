@@ -5,7 +5,7 @@ Minimal raw TCP proxy for exposing an AiCam service through a fnOS package.
 Default route:
 
 ```text
-client -> fnOS:9087 -> fnos-aicam-proxy -> 192.168.50.157:9087
+client -> fnOS:9087 -> fnos-aicam-proxy -> 192.0.2.10:9087
 ```
 
 ## Config
@@ -13,7 +13,7 @@ client -> fnOS:9087 -> fnos-aicam-proxy -> 192.168.50.157:9087
 ```yaml
 listen_host: 0.0.0.0
 listen_port: 9087
-upstream_host: 192.168.50.157
+upstream_host: 192.0.2.10
 upstream_port: 9087
 ```
 

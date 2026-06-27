@@ -18,11 +18,11 @@ services:
       NVIDIA_VISIBLE_DEVICES: "0"
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     ports:
-      - "9087:8080"
+      - "${AICAM_WEB_PORT:-9087}:8080"
     volumes:
-      - /volume1/docker/aicam/config:/app/config
-      - /volume1/docker/aicam/data:/app/data
-      - /volume1/disk_for_cam/@TimeLapse:/videos:ro
+      - ${AICAM_CONFIG_DIR:-./aicam-config}:/app/config
+      - ${AICAM_DATA_DIR:-./aicam-data}:/app/data
+      - ${AICAM_VIDEO_ROOT:?Set AICAM_VIDEO_ROOT to your Surveillance Station TimeLapse directory}:/videos:ro
     healthcheck:
       test: ["CMD-SHELL", "python3 /app/scripts/check_cuda_runtime.py >/tmp/aicam-cuda-health.log 2>&1"]
       interval: 1m

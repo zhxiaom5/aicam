@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 func TestEncodeDecodeEmbedding(t *testing.T) {

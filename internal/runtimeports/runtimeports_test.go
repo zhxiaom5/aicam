@@ -7,14 +7,14 @@ import (
 )
 
 func TestSuggestedOffsetForMainWorkspace(t *testing.T) {
-	offset := SuggestedOffsetForCWD("/Users/ted/Documents/AiCam")
+	offset := SuggestedOffsetForCWD("/home/example/AiCam")
 	if offset != 0 {
 		t.Fatalf("expected main workspace offset 0, got %d", offset)
 	}
 }
 
 func TestSuggestedOffsetForWorktreeIsStableAndNonZero(t *testing.T) {
-	cwd := filepath.ToSlash("/Users/ted/.codex/worktrees/c474/AiCam")
+	cwd := filepath.ToSlash("/home/example/.codex/worktrees/c474/AiCam")
 	first := SuggestedOffsetForCWD(cwd)
 	second := SuggestedOffsetForCWD(cwd)
 	if first == 0 {

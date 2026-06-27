@@ -11,7 +11,7 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 // Scheduler coordinates the analysis pipeline.

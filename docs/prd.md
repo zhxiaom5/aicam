@@ -27,7 +27,7 @@
 |------|------|
 | 开发/运行机器 | Mac M5 (arm64) |
 | 系统 | macOS |
-| 数据来源 | `/Users/ted/mnt/disk_for_cam/@TimeLapse/` 本地挂载目录 |
+| 数据来源 | `<AICAM_E2E_VIDEO_ROOT>/` 本地挂载目录 |
 | 数据目录结构 | 摄像头名目录 → YYYYMMDDAM / YYYYMMDDPP → .mp4 录像文件 |
 | AI 推理 | Python 3.11 sidecar + ultralytics + onnxruntime-silicon (CoreML/Metal) |
 | 视频解码 | ffmpeg |
@@ -38,7 +38,7 @@
 ### 2.0 NAS/CUDA 部署目标
 
 - 当前 NAS 主线：DSM 7.2.1 + NVIDIA GTX 1660 + Docker CUDA 镜像 + Python sidecar CUDA。
-- 容器内录像根目录统一为 `/videos`，宿主机必须以只读方式挂载 `/volume1/disk_for_cam/@TimeLapse:/videos:ro`，避免把脚本、回收站或其他非摄像头目录误识别为候选摄像头。
+- 容器内录像根目录统一为 `/videos`，宿主机必须以只读方式挂载 `<AICAM_VIDEO_ROOT>:/videos:ro`，避免把脚本、回收站或其他非摄像头目录误识别为候选摄像头。
 - CUDA 镜像必须内置模型、Python 依赖、ffmpeg 和 CUDA/cuDNN runtime；容器离线启动时不得再访问公网下载依赖。
 - CUDA 镜像启动前必须运行 ONNX Runtime CUDA 自检；CUDA provider 不可用时必须 fail-fast 或明确 unhealthy，禁止产生“任务 done 但检测为空”的假成功。
 - 当前部署默认面向可信局域网，Web/API 不启用密码鉴权；公网暴露必须另行设计反向代理或访问控制。
@@ -55,7 +55,7 @@
 
 ### 2.1 摄像头清单
 
-数据目录 `/Users/ted/mnt/disk_for_cam/@TimeLapse/` 下 8 个摄像头子目录：
+数据目录 `<AICAM_E2E_VIDEO_ROOT>/` 下 8 个摄像头子目录：
 
 | 摄像头名 | 最近录影日期 | 规模 |
 |----------|-------------|------|
@@ -77,7 +77,7 @@
 **FEAT-015: fnOS TCP 转发代理**
 
 - 提供独立的 fnOS 原生 FPK 包 `fnos-aicam-proxy`，用于在 fnOS 插件入口与局域网内 AiCam 服务之间做纯 TCP 转发
-- 代理默认监听 `0.0.0.0:9087`，默认转发到 `192.168.50.157:9087`
+- 代理默认监听 `0.0.0.0:9087`，默认转发到 `192.0.2.10:9087`
 - fnOS 监听端口、后端 IP 和后端端口必须可配置
 - 代理只做原始 TCP 字节转发，不做 HTTP 反向代理、TLS 终止、鉴权、协议解析或实时视频分析
 - 代理仅用于可信局域网访问，不提供公网暴露能力
@@ -335,7 +335,7 @@ v1 支持以下 6 类危险场景：
 - 不做移动端 App
 - 不做跨 NAS 分布式分析
 - 不做多节点 GPU 调度；v1 仅支持单容器使用单张 NVIDIA 显卡
-- 不在镜像内内置个人录像、数据库、token 或私有模型缓存；允许内置公开标准 ONNX 模型以降低部署复杂度
+- 不在镜像内内置个人录像、数据库、credential 或私有模型缓存；允许内置公开标准 ONNX 模型以降低部署复杂度
 
 ## 6. 成功指标
 

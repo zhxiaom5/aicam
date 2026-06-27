@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
 
-const rootPath = '/Users/ted/mnt/disk_for_cam/@TimeLapse'
+const rootPath = process.env.AICAM_E2E_VIDEO_ROOT || ''
 const cameraName = '山东老家天井2'
 const dateName = '20260321AM'
 
 test.describe('Shandong full flow', () => {
-  test.skip(!existsSync(`${rootPath}/${cameraName}`), 'real Shandong camera directory not mounted')
+  test.skip(!rootPath || !existsSync(`${rootPath}/${cameraName}`), 'AICAM_E2E_VIDEO_ROOT real camera directory not mounted')
 
   test('[TC-058][TC-059][TC-060][TC-061][TC-062] 山东老家天井2 真实链路', async ({ page, request }) => {
     test.setTimeout(240000)
@@ -24,7 +24,7 @@ test.describe('Shandong full flow', () => {
     await page.getByRole('button', { name: /扫描识别摄像头/ }).click()
     await expect(page.getByRole('button', { name: `${cameraName} @ @TimeLapse`, exact: true })).toBeVisible({ timeout: 30000 })
 
-    await page.getByRole('button', { name: '@TimeLapse · /Users/ted/mnt/disk_for_cam/@TimeLapse' }).click()
+    await page.getByRole('button', { name: new RegExp(`@TimeLapse · ${rootPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).click()
     await page.getByRole('button', { name: `${cameraName} @ @TimeLapse`, exact: true }).click()
     await page.getByRole('button', { name: dateName }).click()
     await page.getByRole('button', { name: /开始补扫描/ }).click()

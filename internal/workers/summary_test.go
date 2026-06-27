@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 func TestBuildSummaryUsesAppearancesAndStructuredStatus(t *testing.T) {

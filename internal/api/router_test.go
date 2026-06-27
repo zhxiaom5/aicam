@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/sidecar"
-	"github.com/aicam/internal/workers"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/sidecar"
+	"github.com/zhxiaom5/aicam/internal/workers"
 )
 
 func setupTestDB(t *testing.T) *db.Database {

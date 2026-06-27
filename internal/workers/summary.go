@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 // SummaryWorker generates daily summaries from detection data.

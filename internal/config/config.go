@@ -81,7 +81,7 @@ type StorageConfig struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Surveillance: SurveillanceConfig{
-			VideoRoot:      "/Users/ted/mnt/disk_for_cam/@TimeLapse",
+			VideoRoot:      "/videos",
 			FileExtensions: []string{".mp4", ".avi", ".h264"},
 		},
 		Analysis: AnalysisConfig{

@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/aicam/fnos-aicam-proxy/internal/proxy"
+	"github.com/zhxiaom5/aicam/fnos-aicam-proxy/internal/proxy"
 )
 
 func main() {

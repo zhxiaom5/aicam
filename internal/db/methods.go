@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aicam/internal/metrics"
+	"github.com/zhxiaom5/aicam/internal/metrics"
 )
 
 var (

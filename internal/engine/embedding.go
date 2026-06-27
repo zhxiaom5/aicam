@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 // EncodeEmbedding converts a []float32 embedding to a []byte BLOB (2048 bytes).

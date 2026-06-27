@@ -1,4 +1,4 @@
-module github.com/aicam
+module github.com/zhxiaom5/aicam
 
 go 1.26.2
 

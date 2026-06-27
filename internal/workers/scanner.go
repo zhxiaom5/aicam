@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 )
 
 type Scanner struct {

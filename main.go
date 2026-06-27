@@ -8,13 +8,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/aicam/internal/api"
-	"github.com/aicam/internal/config"
-	"github.com/aicam/internal/db"
-	"github.com/aicam/internal/runtimepaths"
-	"github.com/aicam/internal/runtimeports"
-	"github.com/aicam/internal/sidecar"
-	"github.com/aicam/internal/workers"
+	"github.com/zhxiaom5/aicam/internal/api"
+	"github.com/zhxiaom5/aicam/internal/config"
+	"github.com/zhxiaom5/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/runtimepaths"
+	"github.com/zhxiaom5/aicam/internal/runtimeports"
+	"github.com/zhxiaom5/aicam/internal/sidecar"
+	"github.com/zhxiaom5/aicam/internal/workers"
 )
 
 func main() {

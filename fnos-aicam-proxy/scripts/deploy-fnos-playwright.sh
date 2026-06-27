@@ -20,7 +20,7 @@ Options:
   --dry-run           Check FPK, login state, and fnOS page reachability without installing.
   --headed            Show the browser while installing/debugging.
   --fpk PATH          FPK path. Defaults to the highest-versioned proxy FPK under dist/.
-  --fnos-url URL      fnOS app center URL. Defaults to FNOS_WEB_URL or http://192.168.50.247:5666.
+  --fnos-url URL      fnOS app center URL. Defaults to FNOS_WEB_URL or http://192.0.2.20:5666.
   --state PATH        storageState path. Defaults to FNOS_STORAGE_STATE or .local/fnos/storage-state.json.
   -h, --help          Show this help.
 EOF

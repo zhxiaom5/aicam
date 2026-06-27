@@ -3,7 +3,7 @@ package workers
 import (
 	"fmt"
 
-	"github.com/aicam/internal/sidecar"
+	"github.com/zhxiaom5/aicam/internal/sidecar"
 )
 
 type statusClient interface {

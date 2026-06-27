@@ -9,5 +9,5 @@ services:
     volumes:
       - ./data:/app/data
       - ./deploy/local-docker/config.yaml:/app/config.yaml:ro
-      - /volume1/disk_for_cam/@TimeLapse:/videos:ro
+      - ${AICAM_VIDEO_ROOT:-./sample-videos}:/videos:ro
     restart: unless-stopped

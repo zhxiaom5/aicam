@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aicam/internal/db"
+	"github.com/zhxiaom5/aicam/internal/db"
 	"github.com/fsnotify/fsnotify"
 )
 

@@ -2,7 +2,7 @@
 
 本文件是 AiCam 项目协作与开发宪法。所有人类开发者与 AI Agent 在本仓库内工作时，必须遵守本文件。本文只定义规则、边界、流程和质量标准，不包含业务逻辑。
 
-本仓库当前遵循本机 Codex 运行约束：执行 shell 命令时必须遵守 `/Users/ted/.codex/RTK.md`，默认使用 `rtk` 前缀。
+本仓库当前遵循本机 Codex 运行约束：执行 shell 命令时必须遵守 `RTK.md`，默认使用 `rtk` 前缀。
 
 ## 项目概述
 
@@ -14,7 +14,7 @@ AiCam：群晖 SurveillanceStation GPU 智能分析插件。
 
 - 当前主线：DSM 7.2.1 黑群晖，root 权限，NVIDIA GTX 1660，Docker CUDA 镜像 + Python sidecar CUDA。
 - 兼容目标：DSM 6.2.3 黑群晖，NVIDIA GTX 1060；仅作为兼容部署目标，不阻塞当前主线开发。
-- 录像挂载：宿主机 `/volume1/disk_for_cam/@TimeLapse` 在容器内统一挂载为 `/videos:ro`。
+- 录像挂载：宿主机 `<AICAM_VIDEO_ROOT>` 在容器内统一挂载为 `/videos:ro`。
 - 网络：仅局域网；绑定非 loopback 地址时必须配置 `web.password` 或 `AICAM_PASSWORD`。
 
 ## 技术栈
@@ -76,7 +76,7 @@ AiCam：群晖 SurveillanceStation GPU 智能分析插件。
 - SQLite 访问必须通过统一的数据访问边界进行，禁止业务代码随意拼接和散落 SQL。
 - 所有数据库 schema 变更必须可追踪、可重复执行、可测试。
 - 错误处理必须显式，禁止忽略 error 返回值。
-- 日志必须服务于排障，禁止记录密钥、token、完整敏感路径或个人敏感信息。
+- 日志必须服务于排障，禁止记录密钥、credential、完整敏感路径或个人敏感信息。
 
 ### 前端（React + Vite）
 
@@ -241,7 +241,7 @@ AiCam：群晖 SurveillanceStation GPU 智能分析插件。
 - 录像目录以只读方式挂载。
 - 容器必须支持自动重启。
 - 部署配置必须支持端口、数据路径、日志级别、密码和资源限制。
-- 不得把个人机器路径、个人 token 或临时测试配置写入默认部署文件。
+- 不得把个人机器路径、个人 credential 或临时测试配置写入默认部署文件。
 - 必须提供非 Docker 直接运行方案（systemd + 二进制）作为 GPU 透传失败的降级路径。
 
 ## 文档规则

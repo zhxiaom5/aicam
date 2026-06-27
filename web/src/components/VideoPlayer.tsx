@@ -47,16 +47,11 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
     if (!videoFileId) return ''
     return `/api/videos/${videoFileId}/stream`
   }, [videoFileId])
+  const displayError = error || (videoFileId ? '' : '当前检索结果没有关联可播放录像')
   const overlayKey = `${videoFileId || 0}:${overlayMode || ''}:${overlaySourceId || 0}:${startOffsetSec ?? ''}:${endOffsetSec ?? ''}`
 
   useEffect(() => {
-    setError(videoFileId ? '' : '当前检索结果没有关联可播放录像')
-    setPlaybackWarning('')
-    setInitialSeekDisabled(false)
     initialSeekDoneRef.current = false
-    setCurrentTime(0)
-    setDuration(0)
-    setPlaying(false)
   }, [videoFileId, frameOffsetSec, startOffsetSec, endOffsetSec])
 
   useEffect(() => {
@@ -257,6 +252,9 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
             onLoadedMetadata={() => {
               const video = videoRef.current
               if (!video) return
+              setError('')
+              setPlaybackWarning('')
+              setInitialSeekDisabled(false)
               const loadedDuration = Number.isFinite(video.duration) ? video.duration : 0
               video.playbackRate = playbackRate
               setDuration(loadedDuration)
@@ -403,7 +401,7 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
           )}
         </div>
 
-        {!playing && streamURL && !error && (
+        {!playing && streamURL && !displayError && (
           <button
             type="button"
             onClick={() => void togglePlay()}
@@ -419,12 +417,12 @@ export default function VideoPlayer({ videoFileId, videoFile, cameraName, timest
           </button>
         )}
 
-        {error && (
+        {displayError && (
           <div style={{
             position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
             background: 'rgba(0,0,0,0.55)', color: '#fff', fontSize: 13, padding: 24, textAlign: 'center',
           }}>
-            {error}
+            {displayError}
           </div>
         )}
       </div>
